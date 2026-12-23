@@ -1,6 +1,7 @@
 // The policy document, read the way guard/src/switchyard_guard/policy.py reads it.
 
 import { canonicalJson, fingerprint } from "./canonical.ts";
+import { type Claim, claimDocument, PolicyError, parseClaim } from "./claims.ts";
 
 export type Risk = "read" | "write" | "destructive";
 export const RISKS: readonly Risk[] = ["read", "write", "destructive"];
@@ -26,9 +27,11 @@ export type PolicyDocument = {
   approval_ttl_s?: unknown;
   agents?: Record<string, unknown>;
   tools?: Record<string, unknown>;
+  sequences?: unknown[];
+  claims?: unknown[];
 };
 
-export class PolicyError extends Error {}
+export { PolicyError };
 
 const NOTHING: ReadonlySet<string> = new Set();
 
@@ -36,6 +39,8 @@ export class Policy {
   readonly name: string;
   readonly capabilities = new Map<string, Capability>();
   readonly conflicts: readonly (readonly [string, string])[];
+  readonly sequences: readonly (readonly [string, string])[];
+  readonly claims: readonly Claim[];
   readonly budgets: readonly Budget[];
   readonly approvers: readonly string[];
   readonly approvalTtl: number;
@@ -46,10 +51,10 @@ export class Policy {
 
   constructor(document: unknown) {
     if (!isObject(document)) throw new PolicyError("a policy is a JSON object");
-    only(document, ["name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools"], "the policy");
+    only(document, ["name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools", "sequences", "claims"], "the policy");
     if (document.capabilities === undefined) throw new PolicyError("the policy names no capabilities");
     if (!isObject(document.capabilities)) throw new PolicyError("capabilities must be an object");
-    for (const key of ["conflicts", "budgets", "approvers"])
+    for (const key of ["conflicts", "sequences", "budgets", "approvers", "claims"])
       if (!Array.isArray(document[key] ?? [])) throw new PolicyError(`${key} must be a list`);
     for (const key of ["agents", "tools"])
       if (!isObject(document[key] ?? {})) throw new PolicyError(`${key} must be an object`);
@@ -70,6 +75,14 @@ export class Policy {
     for (const name of this.capabilities.keys())
       this.locks.set(name, new Set(this.conflicts.filter((pair) => pair.includes(name)).map(([a, b]) => (a === name ? b : a))));
 
+    const sequences = new Map<string, readonly [string, string]>();
+    for (const pair of list(document.sequences)) {
+      if (!Array.isArray(pair) || pair.length !== 2) throw new PolicyError("each sequence is a pair of capabilities");
+      const [first, then] = pair.map((name) => this.known(name, "sequences")) as [string, string];
+      sequences.set(canonicalJson([first, then]), [first, then]);
+    }
+    this.sequences = [...sequences.keys()].sort().map((key) => sequences.get(key)!);
+
     this.budgets = list(document.budgets).map((spec) => this.budget(spec));
     if (new Set(this.budgets.map((budget) => budget.name)).size !== this.budgets.length)
       throw new PolicyError("two budgets share a name");
@@ -85,6 +98,7 @@ export class Policy {
     this.tools = new Map(
       Object.entries((document.tools as object) ?? {}).map(([tool, name]) => [text(tool, "tool"), this.known(name, `tool ${tool}`)]),
     );
+    this.claims = list(document.claims).map((claim) => parseClaim(claim, (name, where) => this.known(name, where)));
     for (const { name, approvals } of this.capabilities.values())
       if (approvals > this.approvers.length)
         throw new PolicyError(
@@ -112,6 +126,8 @@ export class Policy {
       budgets: this.budgets.map((budget) => ({ ...budget })),
       approvers: [...this.approvers],
       approval_ttl_s: this.approvalTtl,
+      ...(this.sequences.length ? { sequences: this.sequences.map((pair) => [...pair]) } : {}),
+      ...(this.claims.length ? { claims: this.claims.map(claimDocument) } : {}),
       ...(this.agents ? { agents: Object.fromEntries([...this.agents].map(([agent, names]) => [agent, [...names]])) } : {}),
       ...(this.tools.size ? { tools: Object.fromEntries(this.tools) } : {}),
     };
@@ -119,6 +135,11 @@ export class Policy {
 
   conflictsWith(name: string): ReadonlySet<string> {
     return this.locks.get(name) ?? NOTHING;
+  }
+
+  /** What an agent may not have run before if it is to run `name`. */
+  lockedAfter(name: string): ReadonlySet<string> {
+    return new Set(this.sequences.filter(([, then]) => then === name).map(([first]) => first));
   }
 
   budgetsOn(name: string): Budget[] {

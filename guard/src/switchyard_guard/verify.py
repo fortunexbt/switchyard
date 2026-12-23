@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from .claims import Watch
 from .ledger import GENESIS, Entry
 from .policy import Policy
 
@@ -57,6 +58,8 @@ def audit(entries: Sequence[Entry], policy: Policy) -> list[Finding]:
     closed: set[tuple[str, str]] = set()
     tickets: dict[str, _Ticket] = {}
     seen_calls: set[int] = set()
+    ran: dict[str, set[str]] = {}
+    watches = [Watch(claim) for claim in policy.claims]
 
     for entry in entries:
         def fail(code: str, detail: str, seq: int = entry.seq) -> None:
@@ -76,6 +79,8 @@ def audit(entries: Sequence[Entry], policy: Policy) -> list[Finding]:
             for kind, value in (("capability", cap), ("agent", agent)):
                 if value and entry.call is None:
                     (closed.add if entry.event == "revoke" else closed.discard)((kind, value))
+            if entry.event == "restore" and agent:
+                ran.pop(agent, None)
             if entry.event == "revoke":
                 running = {
                     number: (c, a, r or number == call or (not call and (c == cap or a == agent)))
@@ -91,14 +96,25 @@ def audit(entries: Sequence[Entry], policy: Policy) -> list[Finding]:
                 fail("approval.person", f"{agent} may not approve {entry.ticket}")
             else:
                 waiting.people[agent] = entry.at_ms
+                for watch in watches:
+                    watch.approve(entry.ticket or "", agent)
         elif entry.event == "clear":
             _audit_clear(entry, policy, stopped, running, admitted, closed, tickets, fail)
+            for first, then in policy.sequences:
+                if cap == then and first in ran.get(agent, set()):
+                    fail("sequence.broken", f"{agent} ran {then} after running {first}")
+            ran.setdefault(agent, set()).add(cap)
+            for watch in watches:
+                if watch.clear(call, agent, cap, entry.cost or 0, entry.ticket, entry.at_ms):
+                    fail("claim.broken", str(watch.claim))
             if call in seen_calls:
                 fail("call.repeated", f"call {call} was let in twice")
             seen_calls.add(call)
             running[call] = (cap, agent, False)
             admitted.append((entry.at_ms, cap, entry.cost or 0))
         elif entry.event == "end":
+            for watch in watches:
+                watch.end(call)
             if call not in running:
                 fail("call.unknown", f"call {call} ended without being let in")
                 continue

@@ -15,13 +15,11 @@ from enum import IntEnum
 from pathlib import Path, PurePath
 from typing import Any
 
+from .claims import Claim, parse_claim
+from .errors import PolicyError
 from .fingerprint import canonical_json, fingerprint
 
 MAX_SAFE = 2**53 - 1
-
-
-class PolicyError(ValueError):
-    """The policy document is not one the interlocking can enforce as written."""
 
 
 class Risk(IntEnum):
@@ -109,11 +107,13 @@ class Policy:
         rules: Iterable[Rule] = (),
         *,
         conflicts: Iterable[Iterable[str]] = (),
+        sequences: Iterable[Iterable[str]] = (),
         budgets: Mapping[str, int] | Iterable[Mapping[str, Any]] = (),
         approvers: Iterable[str] = (),
         approval_ttl_s: int = 300,
         agents: Mapping[str, Iterable[str]] | None = None,
         tools: Mapping[str, str] | None = None,
+        claims: Iterable[Mapping[str, Any]] = (),
         name: str = "",
     ) -> None:
         self.name = _text(name, "name", empty=True)
@@ -132,6 +132,14 @@ class Policy:
             cap: frozenset(b if a == cap else a for a, b in self.conflicts if cap in (a, b)) for cap in self.capabilities
         }
 
+        # Once an agent has run the first of a sequence it may not run the second.
+        self.sequences: tuple[tuple[str, str], ...] = tuple(
+            sorted({_pair(pair, "sequence") for pair in sequences}, key=canonical_json)
+        )
+        for pair in self.sequences:
+            for cap in pair:
+                self._known(cap, "sequences")
+
         if isinstance(budgets, Mapping):
             budgets = [{"name": cap, "on": [cap], "calls": calls} for cap, calls in budgets.items()]
         self.budgets = tuple(self._budget(spec) for spec in budgets)
@@ -145,6 +153,8 @@ class Policy:
         }
         self.tools = {_text(tool, "tool"): self._known(cap, f"tool {tool}") for tool, cap in (tools or {}).items()}
 
+        self.claims: tuple[Claim, ...] = tuple(parse_claim(claim, self._known) for claim in claims)
+
         for capability in self.capabilities.values():
             if capability.approvals > len(self.approvers):
                 raise PolicyError(
@@ -156,11 +166,12 @@ class Policy:
     def from_document(cls, document: Any, rules: Iterable[Rule] = ()) -> Policy:
         if not isinstance(document, Mapping):
             raise PolicyError("a policy is a JSON object")
-        fields = {"name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools"}
+        fields = {"name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools",
+                  "sequences", "claims"}
         _only(document, fields, "the policy")
         if "capabilities" not in document:
             raise PolicyError("the policy names no capabilities")
-        for key in ("conflicts", "budgets", "approvers"):
+        for key in ("conflicts", "sequences", "budgets", "approvers", "claims"):
             if not isinstance(document.get(key, []), list):
                 raise PolicyError(f"{key} must be a list")
         for key in ("agents", "tools"):
@@ -197,6 +208,10 @@ class Policy:
             "approvers": list(self.approvers),
             "approval_ttl_s": self.approval_ttl_s,
         }
+        if self.sequences:
+            out["sequences"] = [list(pair) for pair in self.sequences]
+        if self.claims:
+            out["claims"] = [claim.document() for claim in self.claims]
         if self.name:
             out["name"] = self.name
         if self.agents is not None:
@@ -213,6 +228,10 @@ class Policy:
         """Everything that may not run while `capability` runs. It includes `capability` itself
         when the policy says only one such call may run at a time."""
         return self._locks.get(capability, frozenset())
+
+    def locked_after(self, capability: str) -> frozenset[str]:
+        """What an agent may not have run before if it is to run `capability`."""
+        return frozenset(first for first, then in self.sequences if then == capability)
 
     def budgets_on(self, capability: str) -> tuple[Budget, ...]:
         return self._budgets_on.get(capability, ())
@@ -378,7 +397,7 @@ def _count(value: Any, where: str, *, least: int = 0) -> int:
     return int(value)
 
 
-def _pair(pair: Any) -> tuple[str, str]:
+def _pair(pair: Any, what: str = "conflict") -> tuple[str, str]:
     if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-        raise PolicyError("each conflict is a pair of capabilities")
+        raise PolicyError(f"each {what} is a pair of capabilities")
     return pair[0], pair[1]

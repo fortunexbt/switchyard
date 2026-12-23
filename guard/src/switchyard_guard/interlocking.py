@@ -15,8 +15,8 @@ Three ideas come from railway signalling:
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from .fingerprint import fingerprint
@@ -83,6 +83,7 @@ _DENIED = {
     "agent.allowed": "denied.agent",
     "risk.within-grant": "denied.risk",
     "cost.valid": "denied.cost",
+    "sequence.clear": "denied.sequence",
 }
 
 
@@ -96,6 +97,7 @@ class Interlocking:
         self.closed_capabilities: set[str] = set()
         self.closed_agents: set[str] = set()
         self.tickets: dict[str, Ticket] = {}
+        self.ran: dict[str, set[str]] = {}  # What each agent has run, for sequences.
         self.now = 0
         self._spent: dict[str, deque[tuple[int, int]]] = {budget.name: deque() for budget in policy.budgets}
         self._last_call = 0
@@ -119,6 +121,8 @@ class Interlocking:
             checks.append(Check("risk.within-grant", call.risk <= capability.risk))
             checks += [Check(f"arg.{name}", constraint_holds(spec, call.args, name))
                        for name, spec in capability.args.items()]
+            if after := policy.locked_after(call.capability):
+                checks.append(Check("sequence.clear", not after & self.ran.get(call.agent, set())))
             cost = policy.cost_of(call)
             if isinstance(capability.cost, str):
                 checks.append(Check("cost.valid", cost is not None))
@@ -152,6 +156,7 @@ class Interlocking:
             del self.tickets[ticket.ticket]  # Approvals are for one run of these arguments.
         self._last_call += 1
         self.running[self._last_call] = Running(self._last_call, call.agent, call.capability)
+        self.ran.setdefault(call.agent, set()).add(call.capability)
         self._spend(call.capability, cost, now)
         return Decision("clear", "allowed", tuple(checks), call=self._last_call, cost=cost, ticket=name)
 
@@ -200,7 +205,9 @@ class Interlocking:
 
     def restore(self, *, capability: str | None = None, agent: str | None = None) -> None:
         self.closed_capabilities.discard(capability or "")
-        self.closed_agents.discard(agent or "")
+        if agent is not None:
+            self.closed_agents.discard(agent)
+            self.ran.pop(agent, None)  # A person has vouched for it, so its sequences start again.
 
     # People
 
@@ -250,7 +257,7 @@ class Interlocking:
 
     def resume(self, *, spends: Iterable[tuple[int, str, int]] = (), latched: str | None = None, generation: int = 0,
                closed_capabilities: Iterable[str] = (), closed_agents: Iterable[str] = (),
-               last_call: int = 0, last_ticket: int = 0) -> None:
+               ran: Mapping[str, Iterable[str]] | None = None, last_call: int = 0, last_ticket: int = 0) -> None:
         """Take over from an earlier process, so a restart neither refills a budget nor lifts a stop."""
         for at, capability, cost in spends:
             self._spend(capability, cost, at)
@@ -258,7 +265,24 @@ class Interlocking:
         self.latched, self.reason, self.generation = latched is not None, latched, generation
         self.closed_capabilities |= set(closed_capabilities)
         self.closed_agents |= set(closed_agents)
+        self.ran = {agent: set(caps) for agent, caps in (ran or {}).items()}
         self._last_call, self._last_ticket = last_call, last_ticket
+
+    def fork(self) -> Interlocking:
+        """A separate frame in the same position, for searching what could happen next."""
+        copy = type(self)(self.policy)
+        copy.latched, copy.reason, copy.generation, copy.now = self.latched, self.reason, self.generation, self.now
+        copy.running = {call: replace(run) for call, run in self.running.items()}
+        copy.closed_capabilities, copy.closed_agents = set(self.closed_capabilities), set(self.closed_agents)
+        copy.ran = {agent: set(caps) for agent, caps in self.ran.items()}
+        copy.tickets = {name: replace(ticket, approvals=dict(ticket.approvals)) for name, ticket in self.tickets.items()}
+        copy._spent = {name: deque(rows) for name, rows in self._spent.items()}
+        copy._last_call, copy._last_ticket = self._last_call, self._last_ticket
+        return copy
+
+    def spending(self, budget: str) -> list[tuple[int, int]]:
+        """The (time, cost) of everything a budget is counting right now."""
+        return list(self._window(next(b for b in self.policy.budgets if b.name == budget), self.now))
 
     def _spend(self, capability: str, cost: int, now: int) -> None:
         for budget in self.policy.budgets_on(capability):

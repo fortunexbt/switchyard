@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 from .bench import report
+from .errors import PolicyError
 from .ledger import BadEntry, Entry, read_jsonl
-from .locking import locking_test
-from .policy import Policy, PolicyError
+from .policy import Policy
+from .prove import implied_claims, prove, repair, step_text
 from .proxy import Box, run
 from .verify import audit, check_chain
 
@@ -27,8 +29,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = command("check", "Read a policy, print its locking table and point out mistakes.", _check)
     sub.add_argument("policy")
-    sub = command("test", "Try every order of starting, ending and stopping calls and look for an overlap.", _test)
+    sub = command("prove", "Search for the shortest way each of a policy's claims could be broken.", _prove)
     sub.add_argument("policy")
+    sub.add_argument("--moves", type=int, default=12, help="how many moves deep to look (default 12)")
     sub.add_argument("--calls", type=int, default=3, help="how many calls may run at once (default 3)")
     sub = command("verify", "Check a ledger's hash chain and, given a policy, that the policy held.", _verify)
     sub.add_argument("ledger", help="a ledger file, or a box directory")
@@ -102,14 +105,31 @@ def _check(args: argparse.Namespace) -> int:
     return 0
 
 
-def _test(args: argparse.Namespace) -> int:
-    result = locking_test(Policy.load(args.policy), args.calls)
-    print(f"{result.states:,} states, {result.moves:,} moves, {result.refusals:,} refused, up to {args.calls} calls at once")
-    for violation in result.violations:
-        print(f"FAILED {violation}")
-    if result.passed:
-        print("No conflicting calls ever ran together, and nothing started while stopped.")
-    return 0 if result.passed else 1
+def _prove(args: argparse.Namespace) -> int:
+    policy = Policy.load(args.policy)
+    broken = 0
+    for claim in [*policy.claims, *(c for c in implied_claims(policy) if c not in policy.claims)]:
+        proof = prove(policy, claim, moves=args.moves, trains=args.calls)
+        reach = "any number of moves" if proof.exhausted else f"up to {proof.moves} moves"
+        if proof.holds:
+            print(f"holds   {claim}\n        {reach}, {args.calls} calls at once, {proof.states:,} positions")
+        else:
+            broken += 1
+            print(f"BROKEN  {claim}\n        in {proof.moves} moves:")
+            for number, step in enumerate(proof.steps, 1):
+                print(f"        {number}. {step_text(step)}")
+            fixed = repair(policy, claim)
+            if fixed is None:
+                print("        no single rule closes this")
+            else:
+                before, after = policy.document(), fixed.document()
+                changed = {key: after[key] for key in after if after[key] != before.get(key)}
+                rule = [item for value in changed.values() if isinstance(value, list) for item in value
+                        if item not in before.get(next(iter(changed)), [])] or f"approvals: {claim.limit}"
+                print(f"        closed by adding to {next(iter(changed))}: {json.dumps(rule[0] if isinstance(rule, list) else rule)}")
+        for name in proof.untried:
+            print(f"        not tried: found no arguments the policy accepts for {name}")
+    return 1 if broken else 0
 
 
 def _ledger_path(given: str) -> Path:

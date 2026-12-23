@@ -1,6 +1,7 @@
 // Check a ledger without trusting the gate that wrote it, as guard/src/switchyard_guard/verify.py
 // does. It shares no code with interlocking.ts, so a bug there shows up here.
 
+import { claimText, Watch } from "./claims.ts";
 import { type Entry, GENESIS, hashOf } from "./box.ts";
 import { type Policy, RISKS } from "./policy.ts";
 
@@ -30,6 +31,8 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
   const closed = new Set<string>();
   const tickets = new Map<string, { agent: string; capability: string; args?: string; people: Map<string, number> }>();
   const seen = new Set<number>();
+  const ran = new Map<string, Set<string>>();
+  const watches = policy.claims.map((claim) => new Watch(claim));
 
   for (const entry of entries) {
     const fail = (code: string, detail: string) => found.push({ seq: entry.seq, code, detail });
@@ -45,6 +48,7 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
       if (!call)
         for (const key of [capability && `capability ${capability}`, agent && `agent ${agent}`])
           if (key) entry.event === "revoke" ? closed.add(key) : closed.delete(key);
+      if (entry.event === "restore" && agent) ran.delete(agent);
       if (entry.event === "revoke")
         for (const [number, run] of running)
           run.revoked ||= call ? number === call : run.capability === capability || run.agent === agent;
@@ -54,7 +58,10 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
       const waiting = tickets.get(ticket);
       if (!waiting) fail("approval.unknown", `${agent} approved ${ticket}, which was not waiting`);
       else if (!policy.approvers.includes(agent) || agent === waiting.agent) fail("approval.person", `${agent} may not approve ${ticket}`);
-      else waiting.people.set(agent, entry.at_ms);
+      else {
+        waiting.people.set(agent, entry.at_ms);
+        for (const watch of watches) watch.approve(ticket, agent);
+      }
     } else if (entry.event === "clear") {
       if (stopped) fail("stop.started", `call ${call} started while everything was stopped`);
       const spec = policy.capabilities.get(capability);
@@ -95,11 +102,19 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
           }
         }
       }
+      const before = ran.get(agent) ?? new Set();
+      for (const [first, then] of policy.sequences)
+        if (capability === then && before.has(first)) fail("sequence.broken", `${agent} ran ${then} after running ${first}`);
+      ran.set(agent, before.add(capability));
+      for (const watch of watches)
+        if (watch.clear(call, agent, capability, entry.cost ?? 0, entry.ticket ?? null, entry.at_ms))
+          fail("claim.broken", claimText(watch.claim));
       if (seen.has(call)) fail("call.repeated", `call ${call} was let in twice`);
       seen.add(call);
       running.set(call, { capability, agent, revoked: false });
       admitted.push({ at: entry.at_ms, capability, cost: entry.cost ?? 0 });
     } else if (entry.event === "end") {
+      for (const watch of watches) watch.end(call);
       const run = running.get(call);
       if (!run) {
         fail("call.unknown", `call ${call} ended without being let in`);

@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { canonicalJson, fingerprint, sha256 } from "../src/engine/canonical.ts";
+import { claimText } from "../src/engine/claims.ts";
 import { Interlocking } from "../src/engine/interlocking.ts";
-import { lockingTest } from "../src/engine/locking.ts";
 import { constraintHolds, Policy } from "../src/engine/policy.ts";
+import { prove } from "../src/engine/prove.ts";
 import { checkChain, parseLedger } from "../src/engine/verify.ts";
 import { replay } from "./replay.ts";
 
@@ -32,12 +33,16 @@ test("argument constraints match Python", () => {
     assert.equal(constraintHolds(spec, { x: value }, "x"), holds, JSON.stringify([spec, value]));
 });
 
-test("policies normalise, fingerprint and lock the same as in Python", () => {
-  for (const { document, fingerprint, normal, locking } of vectors.policies) {
+test("policies normalise, fingerprint and prove the same as in Python, step for step", () => {
+  for (const { document, fingerprint, normal, proofs } of vectors.policies) {
     const policy = new Policy(document);
     assert.deepEqual(plain(policy.document()), normal);
     assert.equal(policy.fingerprint, fingerprint);
-    assert.deepEqual(lockingTest(policy), locking);
+    const got = policy.claims.map((claim) => {
+      const { trains: _, ...proof } = prove(policy, claim);
+      return plain({ ...proof, claim: claimText(claim) });
+    });
+    assert.deepEqual(got, proofs);
   }
 });
 
@@ -72,13 +77,13 @@ test("a ledger file is read line by line and a bad line is named", () => {
   assert.throws(() => parseLedger(`${file}{}\n`), /is not a ledger entry/);
 });
 
-test("the locking test notices a machine that unlocks a stopped call's route too early", () => {
+test("the search notices a gate that unlocks a stopped call's route too early", () => {
   class Early extends Interlocking {
     override blockers(capability: string) {
       return super.blockers(capability).filter((call) => this.running.get(call)!.revoked === null);
     }
   }
-  const policy = new Policy({ capabilities: { a: "write", b: "write" }, conflicts: [["a", "b"]] });
-  assert.deepEqual(lockingTest(policy).violations, []);
-  assert.ok(lockingTest(policy, 3, Early).violations.includes("a started while b was running"));
+  const policy = new Policy({ capabilities: { a: "write", b: "write" }, conflicts: [["a", "b"]], claims: [{ never_together: ["a", "b"] }] });
+  assert.equal(prove(policy, policy.claims[0]!).exhausted, true);
+  assert.deepEqual(prove(policy, policy.claims[0]!, { Machine: Early }).steps.map((step) => step[0]), ["request", "revoke", "request"]);
 });

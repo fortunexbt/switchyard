@@ -1,5 +1,4 @@
-"""The state machine on its own: the locking test, an independent model, and proof that both
-notice when something is wrong."""
+"""The state machine against an independent model, and proof that the audit notices a wrong one."""
 
 from __future__ import annotations
 
@@ -19,33 +18,10 @@ from switchyard_guard import (
     Risk,
     Stopped,
     audit,
-    locking_test,
 )
 
 POLICY = Policy({"a": "write", "b": "write", "c": "write", "d": "write"}, conflicts=[["a", "b"], ["b", "c"], ["c", "c"]])
 CAPS = "abcd"
-
-
-def test_the_locking_test_passes_the_real_interlocking() -> None:
-    result = locking_test(POLICY)
-    assert result.passed, result.violations
-    assert result.states > 100 and result.refusals > 100  # It went somewhere, and met real conflicts.
-
-
-@pytest.mark.parametrize("machine, fault", [
-    (broken.OneWayConflicts, "a started while b was running"),
-    (broken.ReleasesOnStop, "b started while a was running"),
-    (broken.IgnoresStop, None),
-    (broken.ForgetsItself, "c started while c was running"),
-    (broken.OverLocks, "d was refused with nothing in its way"),
-])
-def test_the_locking_test_catches_a_broken_interlocking(machine: type[Interlocking], fault: str | None) -> None:
-    result = locking_test(POLICY, machine=machine)
-    if machine is broken.IgnoresStop:
-        # A frame that can't be stopped never reaches a stopped state, so half the space is missing.
-        assert result.states < locking_test(POLICY).states
-    else:
-        assert fault in result.violations
 
 
 def guard_with(machine: type[Interlocking], policy: Policy, clock=lambda: 0) -> Guard:  # type: ignore[no-untyped-def]

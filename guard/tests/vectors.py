@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from switchyard_guard import Admission, Guard, Policy, PolicyError, audit, canonical_json, fingerprint, locking_test
+from switchyard_guard import Admission, Guard, Policy, PolicyError, audit, canonical_json, fingerprint, prove
 from switchyard_guard.policy import constraint_holds
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +35,13 @@ BUSY = {
     ],
     "approvers": ["ana", "ben", "ops"],
     "approval_ttl_s": 12,
+    "sequences": [["read", "email"]],
+    "claims": [
+        {"never_together": ["push", "deploy"]}, {"never_after": {"first": "read", "then": "refund"}},
+        {"never_after": {"first": "read", "then": "email", "by": "anyone"}},
+        {"never_more_than": {"cost": 300, "on": ["refund"], "within_s": 30}}, {"never_more_than": {"calls": 9, "on": ["deploy"]}},
+        {"never_without": {"capability": "migrate", "people": 3}},
+    ],
     "agents": {"dev": ["read", "push", "deploy"], "ops": ["read", "deploy", "migrate"], "desk": ["refund", "email", "read"]},
 }
 
@@ -151,13 +158,19 @@ def build() -> dict[str, Any]:
         "bad_policies": [{"document": d, "error": _error(d)} for d in BAD_POLICIES],
         "policies": [
             {"document": d, "fingerprint": Policy.from_document(d).fingerprint, "normal": Policy.from_document(d).document(),
-             "locking": asdict(locking_test(Policy.from_document(d)))}
+             "proofs": [_proof(Policy.from_document(d), claim) for claim in Policy.from_document(d).claims]}
             for d in policies
         ],
         "traces": [
             {"policy": BUSY, "steps": steps, **replay(BUSY, steps)} for steps in (script(seed, 120) for seed in range(6))
         ],
     }
+
+
+def _proof(policy: Policy, claim: Any) -> dict[str, Any]:
+    proof = prove(policy, claim)
+    return {"claim": str(claim), "holds": proof.holds, "moves": proof.moves, "states": proof.states,
+            "exhausted": proof.exhausted, "steps": proof.steps, "untried": proof.untried}
 
 
 def _error(document: Any) -> str:

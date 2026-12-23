@@ -37,6 +37,7 @@ const DENIED: Record<string, string> = {
   "agent.allowed": "denied.agent",
   "risk.within-grant": "denied.risk",
   "cost.valid": "denied.cost",
+  "sequence.clear": "denied.sequence",
 };
 
 export class Interlocking {
@@ -49,6 +50,8 @@ export class Interlocking {
   readonly closedCapabilities = new Set<string>();
   readonly closedAgents = new Set<string>();
   readonly tickets = new Map<string, Ticket>();
+  /** What each agent has run, for sequences. */
+  readonly ran = new Map<string, Set<string>>();
   private readonly spending = new Map<string, [at: number, cost: number][]>();
   private lastCall = 0;
   private lastTicket = 0;
@@ -74,6 +77,8 @@ export class Interlocking {
       check("agent.open", !this.closedAgents.has(call.agent));
       check("risk.within-grant", RISKS.indexOf(call.risk) <= RISKS.indexOf(capability.risk));
       for (const [name, spec] of Object.entries(capability.args)) check(`arg.${name}`, constraintHolds(spec, call.args, name));
+      const after = policy.lockedAfter(call.capability);
+      if (after.size) check("sequence.clear", ![...(this.ran.get(call.agent) ?? [])].some((name) => after.has(name)));
       cost = policy.costOf(call);
       if (typeof capability.cost === "string") check("cost.valid", cost !== null);
       if (cost !== null)
@@ -107,6 +112,8 @@ export class Interlocking {
     if (ticket) this.tickets.delete(ticket.ticket); // Approvals are for one run of these arguments.
     this.lastCall += 1;
     this.running.set(this.lastCall, { call: this.lastCall, agent: call.agent, capability: call.capability, revoked: null });
+    if (!this.ran.has(call.agent)) this.ran.set(call.agent, new Set());
+    this.ran.get(call.agent)!.add(call.capability);
     for (const budget of policy.budgetsOn(call.capability)) this.spending.get(budget.name)!.push([now, cost]);
     return { ...known, outcome: "clear", code: "allowed", call: this.lastCall };
   }
@@ -157,7 +164,10 @@ export class Interlocking {
 
   restore({ capability, agent }: { capability?: string; agent?: string }): void {
     if (capability !== undefined) this.closedCapabilities.delete(capability);
-    if (agent !== undefined) this.closedAgents.delete(agent);
+    if (agent !== undefined) {
+      this.closedAgents.delete(agent);
+      this.ran.delete(agent); // A person has vouched for it, so its sequences start again.
+    }
   }
 
   /** Record one person's approval of one waiting call. Returns `approved` or why not. */
@@ -181,6 +191,29 @@ export class Interlocking {
   spent(name: string): { calls: number; cost: number } {
     const rows = this.window(this.policy.budgets.find((budget) => budget.name === name)!, this.now);
     return { calls: rows.length, cost: total(rows) };
+  }
+
+  /** The (time, cost) of everything a budget is counting right now. */
+  spendingOn(name: string): readonly (readonly [at: number, cost: number])[] {
+    return this.window(this.policy.budgets.find((budget) => budget.name === name)!, this.now);
+  }
+
+  /** A separate frame in the same position, for searching what could happen next. */
+  fork(): Interlocking {
+    const copy = new (this.constructor as typeof Interlocking)(this.policy);
+    copy.latched = this.latched;
+    copy.reason = this.reason;
+    copy.generation = this.generation;
+    copy.now = this.now;
+    for (const [call, run] of this.running) copy.running.set(call, { ...run });
+    for (const name of this.closedCapabilities) copy.closedCapabilities.add(name);
+    for (const agent of this.closedAgents) copy.closedAgents.add(agent);
+    for (const [agent, ran] of this.ran) copy.ran.set(agent, new Set(ran));
+    for (const [name, ticket] of this.tickets) copy.tickets.set(name, { ...ticket, approvals: new Map(ticket.approvals) });
+    for (const [name, rows] of this.spending) copy.spending.set(name, [...rows]);
+    copy.lastCall = this.lastCall;
+    copy.lastTicket = this.lastTicket;
+    return copy;
   }
 
   tick(now: number): number {

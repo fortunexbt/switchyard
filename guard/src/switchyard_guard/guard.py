@@ -425,6 +425,7 @@ class Guard:
             stopped: str | None = None
             closed: set[tuple[str, str]] = set()
             running: dict[int, Entry] = {}
+            ran: dict[str, set[str]] = {}
             for entry in entries:
                 if entry.event == "stop":
                     stopped = stopped or entry.code
@@ -433,8 +434,11 @@ class Guard:
                 elif entry.event in ("revoke", "restore") and entry.call is None:
                     key = ("capability", entry.capability) if entry.capability else ("agent", entry.agent or "")
                     (closed.add if entry.event == "revoke" else closed.discard)(key)
+                    if entry.event == "restore" and entry.agent:
+                        ran.pop(entry.agent, None)
                 elif entry.event == "clear":
                     running[entry.call or 0] = entry
+                    ran.setdefault(entry.agent or "", set()).add(entry.capability or "")
                 elif entry.event == "end":
                     running.pop(entry.call or 0, None)
             self._core.resume(
@@ -443,6 +447,7 @@ class Guard:
                 generation=entries[-1].generation,
                 closed_capabilities=[value for kind, value in closed if kind == "capability"],
                 closed_agents=[value for kind, value in closed if kind == "agent"],
+                ran=ran,
                 last_call=max((e.call or 0 for e in entries), default=0),
                 last_ticket=max((int(e.ticket[1:]) for e in entries if e.event != "approve" and e.ticket), default=0),
             )
