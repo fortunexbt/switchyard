@@ -46,8 +46,10 @@ async function visit(engine: BrowserType, size: keyof typeof SIZES): Promise<voi
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-  // To hide the caret, Playwright adds a stylesheet that the page's own policy refuses in WebKit.
-  const shot = (what: string) => page.screenshot({ path: `${out}/${name}-${what}.png`, caret: "initial" });
+  // In WebKit, Playwright adds a style element for each screenshot, and the page's own policy
+  // refuses it. So there the whole visit goes by, and its console is checked, before the first.
+  const picture = (what: string) => page.screenshot({ path: `${out}/${name}-${what}.png` });
+  const shot = async (what: string) => engine === chromium && (await picture(what));
   const verdict = (text: RegExp) => page.locator("#verdict", { hasText: text }).waitFor({ timeout: 60_000 });
 
   await page.goto(address);
@@ -98,6 +100,10 @@ async function visit(engine: BrowserType, size: keyof typeof SIZES): Promise<voi
   }
   assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, `${name}: no sideways scroll`);
   assert.deepEqual(errors, [], `${name}: a clean console`);
+  if (engine === webkit) {
+    await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await picture("3-repaired");
+  }
   await browser.close();
   console.log(`${name}: broke, refused, repaired, attacked and tampered with. Clean console.`);
 }
