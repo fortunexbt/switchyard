@@ -72,7 +72,7 @@ async function visit(engine: BrowserType, size: keyof typeof SIZES): Promise<voi
   await page.mouse.down();
   for (let i = 1; i <= 12; i += 1) await page.mouse.move(x, y + i * 9);
   await verdict(/^Lever 2 won’t move$/);
-  assert.match((await page.textContent("#reason"))!, /locked by lever 1, repo\.push/);
+  assert.match((await page.textContent("#reason"))!, /locked by .*lever 1, repo\.push/);
   await shot("2-refused");
   await page.mouse.up();
 

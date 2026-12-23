@@ -537,7 +537,7 @@ export class SignalBox {
     if (code === "held.conflict") {
       const names = [...new Set(blockers.map((call) => this.box.calls.get(call)!.capability))];
       const levers = names.map((name) => `lever ${this.number(name)}, ${name},`).join(" and ");
-      return `It is locked by ${levers} until that call has ended.`;
+      return `It is locked by ${levers} until ${names.length > 1 ? "those calls have" : "that call has"} ended.`;
     }
     if (code === "held.approval") {
       const waiting = this.trains.find((train) => this.ticketOf(train) === ticket);
