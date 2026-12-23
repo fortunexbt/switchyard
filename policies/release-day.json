@@ -1,0 +1,28 @@
+{
+  "name": "Release day",
+  "capabilities": {
+    "repo.read": { "risk": "read", "args": { "path": { "under": "workspace" } } },
+    "web.fetch": { "risk": "read", "args": { "url": { "host": ["docs.python.org", "api.github.com"] } } },
+    "repo.push": {
+      "risk": "write",
+      "args": { "branch": { "under": "agents" }, "force": { "equals": false, "optional": true } }
+    },
+    "deploy.production": { "risk": "write" },
+    "db.migrate": { "risk": "destructive", "approvals": 2 },
+    "customer.refund": { "risk": "write", "cost": { "arg": "amount" }, "args": { "amount": { "max": 200 } } },
+    "email.send": { "risk": "write", "args": { "body": { "max_length": 2000 } } }
+  },
+  "conflicts": [
+    ["repo.push", "deploy.production"],
+    ["deploy.production", "deploy.production"],
+    ["deploy.production", "db.migrate"],
+    ["db.migrate", "db.migrate"],
+    ["db.migrate", "customer.refund"]
+  ],
+  "budgets": [
+    { "name": "refunds", "on": ["customer.refund"], "cost": 500, "window_s": 60 },
+    { "name": "emails", "on": ["email.send"], "calls": 5, "window_s": 60 }
+  ],
+  "approvers": ["ana", "ben"],
+  "approval_ttl_s": 120
+}

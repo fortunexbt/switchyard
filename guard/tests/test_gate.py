@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import sqlite3
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -10,12 +8,13 @@ import pytest
 from switchyard_guard import (
     Call,
     Denied,
+    Entry,
     Guard,
+    JsonlLedger,
     MemoryLedger,
     Policy,
     Risk,
     Rule,
-    SQLiteLedger,
     Stopped,
     fingerprint,
 )
@@ -25,6 +24,11 @@ SECRET = "private-argument-4f1c9e-never-store-me"
 
 def make_guard(**grants: str) -> Guard:
     return Guard(Policy({key.replace("_", "."): risk for key, risk in grants.items()}))
+
+
+def calls_in(guard: Guard) -> list[Entry]:
+    """The ledger without its opening line and without the admission that precedes every end."""
+    return [entry for entry in guard.ledger.entries() if entry.event not in ("open", "clear")]
 
 
 def test_an_allowed_call_runs_once_and_leaves_a_body_free_receipt() -> None:
@@ -38,14 +42,12 @@ def test_an_allowed_call_runs_once_and_leaves_a_body_free_receipt() -> None:
 
     assert lookup(SECRET) == f"value for {SECRET}"
     assert calls == [SECRET]
-    [receipt] = guard.ledger.recent()
-    assert receipt.status == "completed"
-    assert receipt.code == "allowed"
-    assert receipt.tool == "lookup"
-    assert receipt.risk == "read"
-    assert receipt.args_fingerprint == fingerprint({"key": SECRET, "default": "none"})
-    assert receipt.result_fingerprint == fingerprint(f"value for {SECRET}")
-    assert SECRET not in repr(asdict(receipt))
+    [receipt] = calls_in(guard)
+    assert (receipt.event, receipt.code, receipt.tool) == ("end", "completed", "lookup")
+    assert receipt.result == fingerprint(f"value for {SECRET}")
+    [cleared] = [entry for entry in guard.ledger.entries() if entry.event == "clear"]
+    assert (cleared.risk, cleared.args) == ("read", fingerprint({"key": SECRET, "default": "none"}))
+    assert SECRET not in repr(receipt.data())
 
 
 def test_ungranted_capability_is_denied_without_running_the_tool() -> None:
@@ -60,8 +62,7 @@ def test_ungranted_capability_is_denied_without_running_the_tool() -> None:
         drop("users")
     assert ran == []
     assert denied.value.decision.code == "denied.capability"
-    assert denied.value.receipt.status == "blocked"
-    assert denied.value.receipt.result_fingerprint is None
+    assert (denied.value.receipt.event, denied.value.receipt.result) == ("refuse", None)
 
 
 def test_declared_risk_above_the_grant_is_denied() -> None:
@@ -74,8 +75,7 @@ def test_declared_risk_above_the_grant_is_denied() -> None:
     with pytest.raises(Denied) as denied:
         put("a", "b")
     assert denied.value.decision.code == "denied.risk"
-    checks = {check.code: check.passed for check in denied.value.decision.checks}
-    assert checks == {"stop.open": True, "capability.granted": True, "risk.within-grant": False}
+    assert [check.code for check in denied.value.decision.checks if not check.passed] == ["risk.within-grant"]
 
 
 def test_rules_judge_the_real_arguments(tmp_path: Path) -> None:
@@ -120,8 +120,8 @@ def test_rules_scoped_to_other_capabilities_do_not_apply() -> None:
         return 1
 
     assert read() == 1
-    [receipt] = guard.ledger.recent()
-    assert receipt.code == "allowed"
+    [receipt] = calls_in(guard)
+    assert receipt.code == "completed"
 
 
 def test_tool_errors_propagate_and_the_message_stays_out_of_the_receipt() -> None:
@@ -133,9 +133,9 @@ def test_tool_errors_propagate_and_the_message_stays_out_of_the_receipt() -> Non
 
     with pytest.raises(RuntimeError, match=SECRET):
         boom()
-    [receipt] = guard.ledger.recent()
-    assert (receipt.status, receipt.code) == ("failed", "failed.exception")
-    assert SECRET not in repr(asdict(receipt))
+    [receipt] = calls_in(guard)
+    assert (receipt.event, receipt.code) == ("end", "failed.exception")
+    assert SECRET not in repr(receipt.data())
 
 
 def test_the_wrapper_keeps_the_signature_agent_frameworks_read() -> None:
@@ -162,9 +162,9 @@ def test_methods_can_be_gated_and_self_is_fingerprinted_by_type() -> None:
             return key.upper()
 
     assert Client().get("a") == "A"
-    [receipt] = guard.ledger.recent()
+    [receipt] = [entry for entry in guard.ledger.entries() if entry.event == "clear"]
     assert receipt.tool == "Client.get"
-    assert receipt.args_fingerprint == fingerprint({"self": {"opaque": f"{__name__}.{Client.__qualname__}"}, "key": "a"})
+    assert receipt.args == fingerprint({"self": {"opaque": f"{__name__}.{Client.__qualname__}"}, "key": "a"})
 
 
 def test_denied_is_an_exception_but_stopped_is_not() -> None:
@@ -174,9 +174,10 @@ def test_denied_is_an_exception_but_stopped_is_not() -> None:
     assert issubclass(Stopped, BaseException)
 
 
-def test_sqlite_ledger_has_no_column_a_body_could_go_in(tmp_path: Path) -> None:
-    path = tmp_path / "receipts.db"
-    guard = Guard(Policy({"kv.read": "read"}), SQLiteLedger(path))
+def test_nothing_an_agent_passed_reaches_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = JsonlLedger(path)
+    guard = Guard(Policy({"kv.read": "read"}), ledger)
 
     @guard.gated("kv.read")
     def echo(text: str) -> str:
@@ -184,32 +185,29 @@ def test_sqlite_ledger_has_no_column_a_body_could_go_in(tmp_path: Path) -> None:
 
     echo(SECRET)
     guard.stop()
-    guard.ledger.close()
-
-    columns = [row[1] for row in sqlite3.connect(path).execute("PRAGMA table_info(receipts)")]
-    assert columns == [
-        "receipt_id", "created_at", "tool", "capability", "risk", "status", "code",
-        "stop_generation", "args_fingerprint", "result_fingerprint", "duration_ms",
-    ]
+    ledger.close()
     assert SECRET.encode() not in path.read_bytes()
-    reopened = SQLiteLedger(path)
-    assert [receipt.tool for receipt in reopened.recent()] == ["guard.stop", "echo"]
-    reopened.close()
+    assert len(path.read_bytes().splitlines()) == 4  # open, clear, end, stop
 
 
 def test_a_failed_receipt_write_latches_the_stop() -> None:
     class BrokenLedger(MemoryLedger):
-        def append(self, receipt):  # type: ignore[no-untyped-def]
-            raise OSError("disk full")
+        def append(self, entry: Entry) -> None:
+            if entry.event == "clear":
+                raise OSError("disk full")
+            super().append(entry)
 
     guard = Guard(Policy({"kv.read": "read"}), BrokenLedger())
 
+    ran = []
+
     @guard.gated("kv.read")
-    def get() -> int:
-        return 1
+    def get() -> None:
+        ran.append(1)
 
     with pytest.raises(OSError):
         get()
+    assert ran == [] and guard.state.running == ()  # No record, no call.
     assert guard.state.latched
     assert guard.state.reason == "ledger-write-failed"
 
@@ -233,7 +231,7 @@ def test_keyed_fingerprints_are_hmac_and_differ_from_plain_ones() -> None:
         return path
 
     read("notes.txt")
-    assert guard.ledger.recent()[0].args_fingerprint == expected
+    assert guard.ledger.entries()[1].args == expected
 
 
 def test_call_args_are_read_only_inside_rules() -> None:

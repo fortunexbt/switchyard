@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from switchyard_guard import Call, Denied, Guard, Policy, Rule, SQLiteLedger
+from switchyard_guard import Call, Denied, Guard, JsonlLedger, Policy, Rule
 
 
 def inside(root: Path) -> Rule:
@@ -21,7 +21,7 @@ def inside(root: Path) -> Rule:
     return Rule("path.inside-workspace", check, frozenset({"fs.read", "fs.write", "fs.delete"}))
 
 
-def build(root: Path, ledger: SQLiteLedger) -> tuple[Guard, dict]:
+def build(root: Path, ledger: JsonlLedger) -> dict:
     # fs.delete is not granted, so delete_file is denied however it is called.
     guard = Guard(Policy({"fs.read": "read", "fs.write": "write"}, [inside(root)]), ledger)
 
@@ -43,14 +43,13 @@ def build(root: Path, ledger: SQLiteLedger) -> tuple[Guard, dict]:
     def delete_file(path: str) -> None:
         (root / path).unlink()
 
-    tools = {"read_file": read_file, "list_dir": list_dir, "write_file": write_file, "delete_file": delete_file}
-    return guard, tools
+    return {"read_file": read_file, "list_dir": list_dir, "write_file": write_file, "delete_file": delete_file}
 
 
 def main() -> None:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="workspace-")).resolve()
-    ledger = SQLiteLedger(root.parent / f"{root.name}-receipts.db")
-    guard, tools = build(root, ledger)
+    ledger = JsonlLedger(root.parent / f"{root.name}-ledger.jsonl")
+    tools = build(root, ledger)
 
     # The calls a model might ask for, in order. Two of them should never run.
     requests = [
@@ -66,10 +65,11 @@ def main() -> None:
         except Denied as denied:
             print(f"{tool}({args}) -> denied: {denied.decision.code}")
 
-    print("\nreceipts, newest first:")
-    for receipt in ledger.recent():
-        print(f"  {receipt.status:<9} {receipt.tool:<12} {receipt.code:<36} args {receipt.args_fingerprint[:12]}")
-    print(f"\nworkspace: {root}\nledger: {root.parent / f'{root.name}-receipts.db'}")
+    print("\nledger:")
+    for entry in ledger.entries():
+        print(f"  {entry.seq:>2} {entry.event:<8} {entry.tool or '':<12} {entry.code:<36} {entry.hash[:12]}")
+    ledger.close()
+    print(f"\nworkspace: {root}\nledger: {root.parent / f'{root.name}-ledger.jsonl'}")
 
 
 if __name__ == "__main__":

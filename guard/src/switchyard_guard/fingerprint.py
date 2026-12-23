@@ -89,7 +89,8 @@ def _js_number(value: float) -> str:
     if value < 0:
         return "-" + _js_number(-value)
     # repr gives the shortest round-tripping digits, the same digits JavaScript picks.
-    sign, digits, exponent = Decimal(repr(value)).normalize().as_tuple()
+    _, digits, exponent = Decimal(repr(value)).normalize().as_tuple()
+    assert isinstance(exponent, int)  # Infinities and NaN were handled above.
     text = "".join(map(str, digits))
     k = len(text)
     n = exponent + k  # position of the decimal point relative to the digits
