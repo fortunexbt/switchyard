@@ -12,17 +12,9 @@ import asyncio
 import time
 from urllib.parse import urlsplit
 
-from switchyard_guard import Call, Denied, Guard, Policy, Rule, Stopped
+from switchyard_guard import Denied, Guard, Policy, Stopped
 
-ALLOWED_HOSTS = frozenset({"www.python.org", "httpbin.org"})
-
-
-def host_allowed(call: Call) -> bool:
-    parts = urlsplit(call.args["url"])
-    return parts.scheme == "https" and parts.hostname in ALLOWED_HOSTS
-
-
-guard = Guard(Policy({"http.get": "read"}, [Rule("http.host-allowlisted", host_allowed)]))
+guard = Guard(Policy({"http.get": {"risk": "read", "args": {"url": {"host": ["www.python.org", "httpbin.org"]}}}}))
 
 
 @guard.gated("http.get", "read")
@@ -56,9 +48,9 @@ async def main() -> None:
     except Stopped as stopped:
         print(f"GET https://httpbin.org/delay/5 -> {stopped.receipt.code} after {time.monotonic() - started:.2f} s")
 
-    print("\nreceipts, newest first:")
-    for receipt in guard.ledger.recent():
-        print(f"  {receipt.status:<9} {receipt.tool:<10} {receipt.code}")
+    print("\nledger:")
+    for entry in guard.ledger.entries():
+        print(f"  {entry.seq} {entry.event:<8} {entry.tool or '':<10} {entry.code}")
 
 
 if __name__ == "__main__":

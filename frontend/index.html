@@ -2,27 +2,169 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#1a2422" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#2d7ca3" />
+    <title>Switchyard</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta
-      name="description"
-      content="A policy gate, a stop and a hash-only receipt for the tools an agent calls, running in your browser against an invented incident drill."
-    />
+    <meta name="description" content="Put a signal box between your agents and anything that matters, and prove it holds. Write a policy, say what must never happen, and watch the shortest way to break it." />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Switchyard" />
-    <meta
-      property="og:description"
-      content="Run an invented incident drill through a policy gate, stop it mid-run and read the receipt it leaves."
-    />
+    <meta property="og:description" content="Put a signal box between your agents and anything that matters, and prove it holds." />
+    <meta property="og:url" content="https://switchyard-phi.vercel.app/" />
     <meta property="og:image" content="https://switchyard-phi.vercel.app/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A signal box: a track diagram lit with trains above a row of coloured levers" />
     <meta name="twitter:card" content="summary_large_image" />
-    <title>Switchyard</title>
+    <link rel="stylesheet" href="/src/page/style.css" />
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <a class="skip" href="#policy">Skip to the policy</a>
+    <main>
+      <section class="box" aria-labelledby="mission">
+        <header>
+          <a class="sign" href="/">Switchyard</a>
+          <nav aria-label="Page">
+            <a href="#policy">Policy</a>
+            <a href="#attacks">Attacks</a>
+            <a href="#register">Register</a>
+            <a href="#install">Install</a>
+            <a href="https://github.com/fortunexbt/switchyard">GitHub</a>
+          </nav>
+          <button type="button" id="sound" aria-pressed="false">Sound is off</button>
+        </header>
+        <div class="say">
+          <h1 id="mission">Put a signal box between your agents and anything that matters, and prove it holds.</h1>
+          <p>The search tries up to 16 moves with 3 calls at once, and plays you the shortest way your rules break.</p>
+        </div>
+        <figure class="track">
+          <canvas id="diagram" role="img" aria-label="Track plan of the policy"></canvas>
+        </figure>
+        <div class="board">
+          <div class="tabs" role="tablist" aria-label="Board">
+            <button type="button" role="tab" id="tab-claims" aria-selected="true" aria-controls="claims">Must never happen</button>
+            <button type="button" role="tab" id="tab-tries" aria-selected="false" aria-controls="tries" tabindex="-1">Try to break it</button>
+          </div>
+          <ol id="claims" role="tabpanel" aria-labelledby="tab-claims"><!--claims--></ol>
+          <ol id="tries" role="tabpanel" aria-labelledby="tab-tries" hidden></ol>
+          <div class="telegram" id="telegram" data-tone="plain">
+            <button type="button" id="again" hidden>Replay</button>
+            <h2 id="verdict" aria-live="polite">Breaking it in 5 moves</h2>
+            <p id="reason">The search found this order. Every move in it is allowed.</p>
+            <ol id="moves"></ol>
+            <div class="actions">
+              <button type="button" id="fix" hidden></button>
+            </div>
+          </div>
+        </div>
+        <div class="shelf">
+          <div class="dials" id="dials" aria-label="Budgets"></div>
+          <div class="people" id="people" role="group" aria-label="Approvals"></div>
+          <button type="button" id="work" aria-pressed="false">Let the agents work</button>
+        </div>
+        <div class="bay" id="bay">
+          <canvas id="frame" aria-hidden="true"></canvas>
+          <div class="levers" id="levers" role="group" aria-label="Levers"></div>
+        </div>
+      </section>
+
+      <section class="policy" id="policy" aria-labelledby="policy-title">
+        <div class="lead">
+          <h2 id="policy-title">Change the rules and the track changes</h2>
+          <p>Each capability gets a road. Two that may not run together share a length of single line. Press a square to lock a pair, and the claims are searched again.</p>
+        </div>
+        <div class="chart">
+          <table id="locking"></table>
+        </div>
+        <div class="limits" id="limits"></div>
+        <form class="claim-maker" id="maker">
+          <h3>Add a claim</h3>
+          <p id="sentence"></p>
+          <button type="submit">Search it</button>
+          <p class="problem" id="maker-problem" role="alert"></p>
+        </form>
+        <details class="source">
+          <summary>Edit the policy file</summary>
+          <label for="json">This is the file the Python guard loads.</label>
+          <textarea id="json" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <p class="problem" id="problem" role="alert"></p>
+          <button type="button" id="use">Use this policy</button>
+        </details>
+        <div class="actions">
+          <button type="button" id="share">Copy a link to this policy</button>
+          <button type="button" id="save">Save policy.json</button>
+          <button type="button" id="original">Back to release day</button>
+        </div>
+      </section>
+
+      <section class="attacks" id="attacks" aria-labelledby="attacks-title">
+        <div class="lead">
+          <h2 id="attacks-title">Eight ways in</h2>
+          <p>Each one is a script of calls put to the same gate, under whatever policy you have set. I don’t write the results, and one of them works on the release day policy.</p>
+          <button type="button" id="run-all">Run all eight</button>
+        </div>
+        <table id="results">
+          <thead><tr><th scope="col">Attack</th><th scope="col">What the gate answered</th><th scope="col">Result</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="beyond">
+          <h3>What this can’t stop</h3>
+          <p>It guards calls that go through it. An agent with your database password can go round it. It can’t read meaning: if a tool says it reads and really writes, the box believes the policy, not the tool. And stopping a call does not undo what that call has already done.</p>
+        </div>
+      </section>
+
+      <section class="register" id="register" aria-labelledby="register-title">
+        <div class="lead">
+          <h2 id="register-title">The train register</h2>
+          <p>Everything the gate decides is written down, and each entry carries the hash of the one before. Change one and the check names it. This is the ledger for what you have just run above.</p>
+        </div>
+        <div class="book">
+          <table>
+            <thead><tr><th scope="col">No.</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Agent</th><th scope="col">Capability</th><th scope="col">Answer</th><th scope="col">Hash</th></tr></thead>
+            <tbody id="entries"></tbody>
+          </table>
+        </div>
+        <p class="check" id="check" role="status"></p>
+        <div class="actions">
+          <button type="button" id="tamper">Change an entry</button>
+          <button type="button" id="mend" hidden>Put it back</button>
+          <button type="button" id="download">Save the ledger</button>
+          <label class="open">Check a ledger file<input type="file" id="file" accept=".jsonl,application/jsonl,text/plain" /></label>
+        </div>
+      </section>
+
+      <section class="install" id="install" aria-labelledby="install-title">
+        <div class="lead">
+          <h2 id="install-title">Use it on your own agents</h2>
+          <p>The guard is a Python package with no dependencies. This page runs a TypeScript copy of the same engine, and shared test vectors hold the two to the same answers and the same hashes.</p>
+        </div>
+        <div class="typed">
+          <h3>Search a policy</h3>
+          <pre><code>pip install "git+https://github.com/fortunexbt/switchyard#subdirectory=guard"
+switchyard prove policy.json</code></pre>
+          <p>It exits with an error if a claim can be broken, so it can run in CI.</p>
+          <h3>Guard a Python tool</h3>
+          <pre><code>from switchyard_guard import Guard, JsonlLedger, Policy
+
+guard = Guard(Policy.load("policy.json"), JsonlLedger("ledger.jsonl"))
+
+@guard.gated("customer.refund", "write")
+def refund(amount: int): ...
+
+with guard.agent("support"):
+    refund(40)</code></pre>
+          <h3>Put it in front of an MCP server</h3>
+          <pre><code>switchyard proxy --policy policy.json --box .switchyard -- npx your-mcp-server
+switchyard stop .switchyard</code></pre>
+          <h3>Check the ledger later</h3>
+          <pre><code>switchyard verify .switchyard --policy policy.json</code></pre>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <p>Simulated: the agents, their calls and the customers on this page. Real: the gate, the search and the ledger.</p>
+      <p><a href="https://github.com/fortunexbt/switchyard">Source on GitHub</a>, MIT licensed. Made by <a href="https://github.com/fortunexbt">fortunexbt</a>.</p>
+    </footer>
+    <script type="module" src="/src/page/main.ts"></script>
   </body>
 </html>

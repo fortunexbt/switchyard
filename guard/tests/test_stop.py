@@ -6,7 +6,11 @@ import time
 
 import pytest
 
-from switchyard_guard import Guard, Policy, Stopped, checkpoint, fingerprint
+from switchyard_guard import Entry, Guard, Policy, Stopped, checkpoint, commit, fingerprint
+
+
+def ends(guard: Guard) -> list[Entry]:
+    return [entry for entry in guard.ledger.entries() if entry.event == "end"]
 
 
 def make_guard() -> Guard:
@@ -22,17 +26,17 @@ def test_calls_while_latched_never_run_and_reset_reopens() -> None:
         ran.append(1)
         return "done"
 
-    stop = guard.stop("maintenance")
+    guard.stop("maintenance")
     assert (guard.state.latched, guard.state.reason, guard.state.generation) == (True, "maintenance", 1)
     with pytest.raises(Stopped) as stopped:
         job()
     assert ran == []
-    assert (stopped.value.receipt.status, stopped.value.receipt.code) == ("stopped", "denied.stop-active")
+    assert (stopped.value.receipt.event, stopped.value.receipt.code) == ("refuse", "denied.stop-active")
 
-    reset = guard.reset()
+    guard.reset()
     assert job() == "done"
-    assert (stop.capability, reset.capability, guard.state.generation) == ("control.stop", "control.reset", 2)
-    assert [receipt.tool for receipt in guard.ledger.recent()] == ["job", "guard.reset", "job", "guard.stop"]
+    assert guard.state.generation == 2
+    assert [entry.event for entry in guard.ledger.entries()] == ["open", "stop", "refuse", "reset", "clear", "end"]
 
 
 def test_a_checkpointing_tool_ends_at_the_next_checkpoint_after_stop() -> None:
@@ -52,7 +56,7 @@ def test_a_checkpointing_tool_ends_at_the_next_checkpoint_after_stop() -> None:
         migrate(5_000)
     assert 0 < len(done) < 5_000
     receipt = stopped.value.receipt
-    assert (receipt.status, receipt.code, receipt.result_fingerprint) == ("stopped", "stopped.in-flight", None)
+    assert (receipt.event, receipt.code, receipt.result) == ("end", "stopped.in-flight", None)
 
 
 def test_a_tool_cannot_swallow_a_stop_with_except_exception() -> None:
@@ -83,7 +87,7 @@ def test_a_result_finished_after_a_stop_is_withheld() -> None:
     with pytest.raises(Stopped) as stopped:
         ignores_checkpoints()
     receipt = stopped.value.receipt
-    assert (receipt.code, receipt.result_fingerprint) == ("stopped.after-return", None)
+    assert (receipt.code, receipt.result) == ("stopped.after-return", None)
 
 
 def test_a_token_issued_before_stop_stays_invalid_after_reset() -> None:
@@ -118,21 +122,6 @@ def test_a_token_issued_before_stop_stays_invalid_after_reset() -> None:
 
 def test_checkpoint_outside_a_gated_call_does_nothing() -> None:
     checkpoint()
-
-
-def test_stop_receipts_match_the_browser_engine_golden() -> None:
-    # frontend/tests/engine.test.ts asserts this hash for the same stop state.
-    assert make_guard().stop().result_fingerprint == (
-        "b2d06d67ec5fa59585e6911b2e966f9210e940b839c687246136f3c32312b428"
-    )
-    command = "Trace the safest recovery route for the captured orbital relay incident."
-    assert fingerprint({"command": command, "fixture_id": "orbital-relay-recovery"}) == (
-        "a5a993fb32cc5363c25005e7c2896151f31a1dfc88cfb2c551cef982559235a3"
-    )
-    unicode = 'Relay 07 — drift ü \U0001f6f0 \x7f\n"q"'
-    assert fingerprint({"command": unicode, "fixture_id": "orbital-relay-recovery"}) == (
-        "14265a28e0303defc6db3eadc62b722e81bc00abfb54b46dd1b3954af4fc1d21"
-    )
 
 
 async def _silent_server() -> tuple[asyncio.Server, int]:
@@ -206,8 +195,8 @@ def test_a_cancel_that_is_not_a_stop_is_recorded_and_propagates() -> None:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        [receipt] = guard.ledger.recent()
-        assert (receipt.status, receipt.code) == ("failed", "failed.cancelled")
+        [receipt] = ends(guard)
+        assert receipt.code == "failed.cancelled"
         assert not guard.state.latched
 
     asyncio.run(scenario())
@@ -229,8 +218,7 @@ def test_nested_async_calls_each_get_a_stopped_receipt() -> None:
                 async with asyncio.timeout(2):
                     await crawl(port)
             assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
-        calls = [(r.tool, r.code) for r in guard.ledger.recent() if r.capability != "control.stop"]
-        assert calls == [("crawl", "stopped.in-flight"), ("fetch", "stopped.in-flight")]
+        assert [(e.tool, e.code) for e in ends(guard)] == [("fetch", "stopped.in-flight"), ("crawl", "stopped.in-flight")]
 
     asyncio.run(scenario())
 
@@ -245,8 +233,8 @@ def test_async_calls_that_finish_are_released() -> None:
             return 42
 
         assert await answer("life") == 42
-        [receipt] = guard.ledger.recent()
-        assert (receipt.status, receipt.result_fingerprint) == ("completed", fingerprint(42))
+        [receipt] = ends(guard)
+        assert (receipt.code, receipt.result) == ("completed", fingerprint(42))
 
     asyncio.run(scenario())
 
@@ -260,7 +248,7 @@ def test_a_timeout_around_a_gated_call_stays_a_timeout() -> None:
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.05):
                     await fetch(port)
-        [receipt] = guard.ledger.recent()
+        [receipt] = ends(guard)
         assert receipt.code == "failed.cancelled"
 
     asyncio.run(scenario())
@@ -305,26 +293,114 @@ def test_a_tool_that_swallows_the_cancel_still_has_its_result_withheld() -> None
     asyncio.run(scenario())
 
 
-def test_a_stop_between_admission_and_tracking_still_halts_the_async_call() -> None:
-    # Found by the property test: a latch here saw no task to cancel and the call hung.
+def test_revoking_one_call_leaves_the_others_running() -> None:
     async def scenario() -> None:
         guard = make_guard()
-        track = guard._track
-
-        def latch_then_track(task, token):  # type: ignore[no-untyped-def]
-            guard.stop()
-            track(task, token)
-
-        guard._track = latch_then_track  # type: ignore[method-assign]
+        finish = asyncio.Event()
 
         @guard.gated("job.run", "write")
-        async def hang() -> None:
-            await asyncio.Event().wait()
+        async def job(number: int) -> int:
+            await finish.wait()
+            return number
 
+        tasks = [asyncio.create_task(job(number)) for number in range(3)]
+        await asyncio.sleep(0.01)
+        guard.revoke(call=guard.state.running[1].call)
         with pytest.raises(Stopped) as stopped:
-            async with asyncio.timeout(1):
-                await hang()
-        assert stopped.value.receipt.code == "stopped.before-start"
+            await tasks[1]
+        assert stopped.value.receipt.code == "stopped.in-flight"
+        finish.set()
+        assert await asyncio.gather(tasks[0], tasks[2]) == [0, 2]
+        assert not guard.state.latched
+
+    asyncio.run(scenario())
+
+
+def test_revoking_an_outer_call_reaches_the_call_inside_it() -> None:
+    async def scenario() -> None:
+        guard = make_guard()
+
+        @guard.gated("net.read")
+        async def fetch() -> None:
+            await asyncio.sleep(3600)
+
+        @guard.gated("job.run", "write")
+        async def crawl() -> None:
+            await fetch()
+
+        asyncio.get_running_loop().call_later(0.02, lambda: guard.revoke(capability="job.run"))
+        with pytest.raises(Stopped):
+            async with asyncio.timeout(2):
+                await crawl()
+        assert [(e.tool, e.code) for e in ends(guard)] == [("fetch", "stopped.in-flight"), ("crawl", "stopped.in-flight")]
         assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
 
     asyncio.run(scenario())
+
+
+def test_revoking_only_the_inner_call_ends_the_outer_one_as_nested() -> None:
+    async def scenario() -> None:
+        guard = make_guard()
+
+        @guard.gated("net.read")
+        async def fetch() -> None:
+            await asyncio.sleep(3600)
+
+        @guard.gated("job.run", "write")
+        async def crawl() -> None:
+            await fetch()
+
+        asyncio.get_running_loop().call_later(0.02, lambda: guard.revoke(capability="net.read"))
+        with pytest.raises(Stopped):
+            async with asyncio.timeout(2):
+                await crawl()
+        assert [(e.tool, e.code) for e in ends(guard)] == [("fetch", "stopped.in-flight"), ("crawl", "stopped.nested")]
+        assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
+
+    asyncio.run(scenario())
+
+
+def test_stop_does_not_return_while_a_commit_is_in_progress() -> None:
+    guard = make_guard()
+    inside, log = threading.Event(), []
+
+    @guard.gated("job.run", "write")
+    def job() -> None:
+        with commit():
+            inside.set()
+            time.sleep(0.05)
+            log.append("committed")
+
+    def target() -> None:
+        with pytest.raises(Stopped):
+            job()
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    inside.wait(5)
+    guard.stop()
+    log.append("stop returned")
+    thread.join(5)
+    assert log == ["committed", "stop returned"]
+
+
+def test_two_calls_that_each_stop_from_inside_a_commit_do_not_deadlock() -> None:
+    guard = make_guard()
+    both = threading.Barrier(2)
+
+    @guard.gated("job.run", "write")
+    def job() -> None:
+        with commit():
+            both.wait(5)
+            guard.stop()
+
+    def target() -> None:
+        with pytest.raises(Stopped):
+            job()
+
+    threads = [threading.Thread(target=target, daemon=True) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()

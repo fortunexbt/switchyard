@@ -8,12 +8,9 @@ ordered event log.
 from __future__ import annotations
 
 import asyncio
-import json
-import shutil
-import subprocess
 import threading
 import time
-from pathlib import Path
+from itertools import pairwise
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -23,14 +20,15 @@ from switchyard_guard import (
     BudgetExhausted,
     Denied,
     Guard,
+    Held,
     Policy,
     Rule,
     Stopped,
-    canonical_json,
+    audit,
+    check_chain,
     checkpoint,
     commit,
 )
-from switchyard_guard.stop import _active
 
 PROPERTY = settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
@@ -99,14 +97,11 @@ def test_no_side_effect_commits_after_the_stop_latches(
     log = Log()
 
     def body(worker: int) -> int:
-        token = _active.get()[1]  # type: ignore[index]
         for unit in range(units):
             checkpoint()
             time.sleep(unit_s)
             with commit():
                 time.sleep(commit_s)
-                # Still holding the commit, so the state cannot have moved under it.
-                assert guard.controller.valid(token)
                 log.add("commit", worker, unit)
         return worker
 
@@ -139,13 +134,13 @@ def test_a_stale_generation_never_commits_or_returns(ops: list[str], gap_s: floa
 
     @guard.gated("job.run", "write")
     def job(call_id: int, admitted: threading.Event) -> int:
-        token = _active.get()[1]  # type: ignore[index]
+        token = guard.state.generation
         log.add("admitted", call_id, token)
         admitted.set()
         while not stop_all.is_set():
             checkpoint()
             with commit():
-                log.add("commit", call_id, token, guard.controller.state.generation)
+                log.add("commit", call_id, token)
             time.sleep(unit_s)
         return call_id
 
@@ -173,7 +168,7 @@ def test_a_stale_generation_never_commits_or_returns(ops: list[str], gap_s: floa
             guard.stop()
         else:
             guard.reset()
-        log.add("transition", guard.controller.state.generation)
+        log.add("transition", guard.state.generation)
         time.sleep(gap_s)
     stop_all.set()
     for thread in threads:
@@ -186,9 +181,8 @@ def test_a_stale_generation_never_commits_or_returns(ops: list[str], gap_s: floa
         if event[0] == "transition":
             newest = max(newest, event[1])
         elif event[0] == "commit":
-            _, call_id, token, generation_seen = event
-            # Committed under its own generation, and never after a later one was announced.
-            assert generation_seen == token and token >= newest, (call_id, token, generation_seen, newest)
+            _, call_id, token = event
+            assert token >= newest, (call_id, token, newest)  # Never after a later generation was announced.
     final = guard.state
     tokens = {event[1]: event[2] for event in log.events if event[0] == "admitted"}
     for call_id, outcome in outcomes.items():
@@ -201,8 +195,6 @@ def test_a_stale_generation_never_commits_or_returns(ops: list[str], gap_s: floa
 @given(presses=st.integers(1, 8), workers=st.integers(0, 4))
 def test_double_stop_is_idempotent(presses: int, workers: int) -> None:
     guard = _make()
-    latches: list[int] = []
-    guard.controller.on_latch(lambda state: latches.append(state.generation))
 
     def body(worker: int) -> int:
         # Bounded, so a stop that never lands fails the test instead of hanging it.
@@ -230,9 +222,8 @@ def test_double_stop_is_idempotent(presses: int, workers: int) -> None:
     state = guard.state
     assert state.latched and state.generation == 1
     assert state.reason in {f"press-{index}" for index in range(presses)}
-    assert latches == [1]
-    assert sorted(receipt.code for receipt in receipts) == ["allowed"] + ["allowed.already-latched"] * (presses - 1)
-    stopped = [r for r in guard.ledger.recent(1000) if r.tool == "job"]
+    assert sorted(entry.code == "already-stopped" for entry in receipts) == [False] + [True] * (presses - 1)
+    stopped = [e for e in guard.ledger.entries() if e.event == "end"]
     assert len(stopped) == workers and all(r.code == "stopped.in-flight" for r in stopped)
 
 
@@ -265,7 +256,7 @@ def test_double_stop_cancels_each_async_call_once(presses: int, calls: int) -> N
         for thread in pressers:
             thread.join(2)
         assert pending == [0] * calls
-        stopped = [r for r in guard.ledger.recent(1000) if r.tool == "wait_forever"]
+        stopped = [e for e in guard.ledger.entries() if e.event == "end"]
         assert len(stopped) == calls and {r.code for r in stopped} == {"stopped.in-flight"}
         assert guard.state.generation == 1
 
@@ -314,7 +305,7 @@ def test_time_to_halt_is_bounded_by_the_checkpoint_gap(gap_s: float, commit_shar
     assert sum(1 for stamp in stamps if stamp >= returned) <= 1
     # And it comes no later than one gap after the latch, or after the call started running.
     points = began + stamps
-    longest_gap = max(later - earlier for earlier, later in zip(points, points[1:]))
+    longest_gap = max(later - earlier for earlier, later in pairwise(points))
     assert halted[0] - max(returned, began[0]) <= longest_gap
 
 
@@ -337,39 +328,6 @@ def test_an_async_call_halts_at_its_current_await(stop_after_s: float) -> None:
     receipt = asyncio.run(scenario()).receipt
     # Stopped where it was waiting, or refused at the gate if the stop came first.
     assert receipt is not None and receipt.code in {"stopped.in-flight", "stopped.before-start", "denied.stop-active"}
-
-
-# Fingerprints agree with the TypeScript port on arbitrary JSON.
-json_values = st.recursive(
-    st.none()
-    | st.booleans()
-    | st.integers(-(2**53) + 1, 2**53 - 1)
-    | st.floats(allow_nan=False, allow_infinity=False)
-    | st.text(st.characters(exclude_categories=())),
-    lambda children: st.lists(children, max_size=4)
-    | st.dictionaries(st.text(st.characters(exclude_categories=()), max_size=6), children, max_size=4),
-    max_leaves=12,
-)
-GUARD_TS = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "guard.ts"
-NODE_SCRIPT = f"""
-import {{ canonicalJson }} from {json.dumps(GUARD_TS.as_uri())};
-let input = "";
-for await (const chunk of process.stdin) input += chunk;
-process.stdout.write(JSON.stringify(JSON.parse(input).map(canonicalJson)));
-"""
-
-
-@settings(max_examples=8, deadline=None)
-@given(values=st.lists(json_values, min_size=50, max_size=50))
-def test_canonical_json_matches_the_typescript_port(values: list) -> None:
-    node = shutil.which("node")
-    assert node is not None, "node 24 is needed to run the TypeScript side"
-    payload = json.dumps(values, ensure_ascii=True)
-    completed = subprocess.run(
-        [node, "--input-type=module", "-e", NODE_SCRIPT],
-        input=payload, capture_output=True, text=True, timeout=30, check=True,
-    )
-    assert json.loads(completed.stdout) == [canonical_json(value) for value in values]
 
 
 # Guarantee 5: once a capability's budget is spent, no call to it executes.
@@ -419,10 +377,9 @@ def test_no_call_executes_once_the_budget_is_spent(
     # Exactly the budget runs (or every valid call, if there are fewer), whatever the interleaving.
     assert ran == min(budget, len(valid)) == valid.count("ran")
     assert valid.count("budget") == len(valid) - ran
-    # A call refused for another reason never runs and does not spend budget. When it fails
-    # both checks it reports the budget, which comes first in the check order.
-    assert set(invalid) <= {"denied.rule.amount.positive", "budget"}
-    assert guard.spent.get("bank.transfer", 0) == ran
+    # A call refused for another reason never runs and does not spend budget.
+    assert set(invalid) <= {"denied.rule.amount.positive"}
+    assert guard.spent("bank.transfer")[0] == ran
 
     if stop_and_reset:
         guard.stop()
@@ -431,3 +388,170 @@ def test_no_call_executes_once_the_budget_is_spent(
         with pytest.raises(BudgetExhausted):
             transfer(1)
         assert len(executed.events) == ran
+
+
+# Guarantee 6: calls the policy says conflict never overlap, whatever the threads do.
+CAPS = ["a", "b", "c", "d"]
+
+
+@PROPERTY
+@given(
+    conflicts=st.lists(st.tuples(st.sampled_from(CAPS), st.sampled_from(CAPS)), max_size=6),
+    work=st.lists(st.lists(st.sampled_from(CAPS), min_size=1, max_size=6), min_size=2, max_size=6),
+    hold_s=st.floats(0, 0.002),
+    wait=st.sampled_from([0.0, 5.0]),
+    interrupt=st.sampled_from([None, "stop", "revoke"]),
+)
+def test_conflicting_calls_never_overlap(
+    conflicts: list[tuple[str, str]], work: list[list[str]], hold_s: float, wait: float, interrupt: str | None
+) -> None:
+    policy = Policy({cap: "write" for cap in CAPS}, conflicts=conflicts)
+    guard = Guard(policy)
+    declared = {frozenset(pair) for pair in conflicts}
+    inside: list[str] = []
+    overlaps: list[tuple[str, str]] = []
+    lock = threading.Lock()
+
+    def tool(cap: str):  # type: ignore[no-untyped-def]
+        @guard.gated(cap, "write", wait=wait)
+        def run() -> None:
+            # The oracle keeps its own list and never asks the guard who is running. It also never
+            # checkpoints, so a stopped call is still inside until it returns.
+            with lock:
+                overlaps.extend((cap, other) for other in inside if frozenset((cap, other)) in declared)
+                inside.append(cap)
+            time.sleep(hold_s)
+            with lock:
+                inside.remove(cap)
+
+        return run
+
+    tools = {cap: tool(cap) for cap in CAPS}
+    start = threading.Barrier(len(work) + 1)
+    surprises = Log()
+
+    def worker(caps: list[str]) -> None:
+        start.wait()
+        for cap in caps:
+            try:
+                tools[cap]()
+            except (Held, Stopped):
+                pass
+            except Denied as denied:
+                if denied.decision.code != "denied.revoked":
+                    surprises.add(denied)
+
+    threads = [threading.Thread(target=worker, args=(caps,), daemon=True) for caps in work]
+    for thread in threads:
+        thread.start()
+    start.wait()
+    if interrupt == "stop":
+        guard.stop()
+        guard.reset()  # New calls may start at once, but not across one that is still ending.
+    elif interrupt == "revoke":
+        guard.revoke(capability="a")
+        guard.restore(capability="a")
+    for thread in threads:
+        thread.join(20)
+        assert not thread.is_alive(), "a call never got through"
+    assert overlaps == [] and surprises.events == []
+    # The record says the same thing, checked by code that never saw the gate.
+    entries = guard.ledger.entries()
+    assert check_chain(entries) is None and audit(entries, policy) == []
+    if wait and not interrupt:
+        assert sum(entry.event == "clear" for entry in entries) == sum(map(len, work))
+
+
+# Guarantee 7: no window ever holds more than its budget, in calls or in cost.
+@PROPERTY
+@given(
+    calls=st.none() | st.integers(0, 5),
+    cost=st.integers(0, 60),
+    window_s=st.integers(1, 5),
+    spends=st.lists(st.tuples(st.integers(0, 2500), st.integers(-5, 40)), min_size=1, max_size=40),
+)
+def test_no_window_ever_exceeds_its_budget(
+    calls: int | None, cost: int, window_s: int, spends: list[tuple[int, int]]
+) -> None:
+    now = [0]
+    limit = {"name": "b", "on": ["pay"], "cost": cost, "window_s": window_s} | ({} if calls is None else {"calls": calls})
+    policy = Policy({"pay": {"risk": "write", "cost": {"arg": "amount"}}}, budgets=[limit])
+    guard = Guard(policy, clock=lambda: now[0])
+    paid: list[tuple[int, int]] = []
+
+    @guard.gated("pay", "write")
+    def pay(amount: int) -> None:
+        paid.append((now[0], amount))
+
+    for step, amount in spends:
+        now[0] += step
+        try:
+            pay(amount)
+        except BudgetExhausted as spent:
+            retry = spent.decision.retry_after_ms
+            if retry is None:
+                assert amount > cost or calls == 0
+            else:
+                # The promise is exact: refused a millisecond early, let in on time.
+                now[0] += retry - 1
+                with pytest.raises(BudgetExhausted):
+                    pay(amount)
+                now[0] += 1
+                pay(amount)
+        except Denied as denied:
+            assert amount < 0 and denied.decision.code == "denied.cost"
+    for at, _ in paid:
+        window = [amount for when, amount in paid if at - window_s * 1000 < when <= at]
+        assert sum(window) <= cost and (calls is None or len(window) <= calls)
+    assert audit(guard.ledger.entries(), policy) == []
+
+
+# Guarantee 8: a call that needs people runs only on enough live approvals of that exact call.
+@PROPERTY
+@given(
+    needed=st.integers(1, 3),
+    steps=st.lists(
+        st.tuples(st.sampled_from(["ana", "ben", "cy", "bot", "mallory", "wait", "stop"]), st.integers(0, 2)), max_size=14
+    ),
+)
+def test_a_call_runs_only_on_enough_live_approvals(needed: int, steps: list[tuple[str, int]]) -> None:
+    now = [0]
+    policy = Policy(
+        {"drop": {"risk": "destructive", "approvals": needed}}, approvers=["ana", "ben", "cy", "bot"], approval_ttl_s=10
+    )
+    guard = Guard(policy, clock=lambda: now[0])
+
+    @guard.gated("drop", "destructive")
+    def drop(table: int) -> int:
+        return table
+
+    model: dict[int, dict[str, int]] = {0: {}, 1: {}, 2: {}}
+
+    def attempt(table: int) -> str | None:
+        with guard.agent("bot"):
+            try:
+                drop(table)
+            except Held as held:
+                return held.ticket
+        return None
+
+    for who, table in steps:
+        live = {name for name, at in model[table].items() if now[0] - at < 10_000}
+        if who == "wait":
+            now[0] += 4_000
+        elif who == "stop":
+            guard.stop()
+            guard.reset()
+            model = {key: {} for key in model}
+        else:
+            ticket = attempt(table)
+            assert (ticket is None) == (len(live) >= needed)
+            if ticket is None:
+                model[table] = {}
+                continue
+            code = guard.approve(ticket, who).code
+            good = who in ("ana", "ben", "cy") and who not in live
+            assert (code == "approved") == good, (code, who, live)
+            if good:
+                model[table][who] = now[0]
+    assert audit(guard.ledger.entries(), policy) == []

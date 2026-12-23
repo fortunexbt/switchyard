@@ -21,12 +21,12 @@ def test_workspace_example_denies_traversal_and_delete(tmp_path: Path) -> None:
     assert "denied: denied.rule.path.inside-workspace" in out
     assert "delete_file({'path': 'notes/plan.md'}) -> denied: denied.capability" in out
     assert (tmp_path / "ws" / "notes" / "plan.md").exists()
-    assert b"staging key" not in (tmp_path / "ws-receipts.db").read_bytes()
+    assert b"staging key" not in (tmp_path / "ws-ledger.jsonl").read_bytes()
 
 
 def test_long_job_example_is_stopped_from_another_thread() -> None:
     out = run(str(EXAMPLES / "stop_long_job.py"), sysconfig.get_paths()["stdlib"], "0.05")
-    assert "receipt: stopped" in out
+    assert "receipt: stopped." in out
     assert "next call while latched: denied.stop-active, 0 files hashed" in out
 
 

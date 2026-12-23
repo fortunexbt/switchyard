@@ -1,0 +1,41 @@
+{
+  "name": "Release day",
+  "capabilities": {
+    "repo.push": {
+      "risk": "write",
+      "args": { "branch": { "under": "agents" }, "force": { "equals": false, "optional": true } }
+    },
+    "deploy.production": { "risk": "write" },
+    "db.migrate": { "risk": "destructive", "approvals": 2, "args": { "file": { "under": "migrations" } } },
+    "customer.refund": { "risk": "write", "cost": { "arg": "amount" }, "args": { "amount": { "min": 1, "max": 200 } } },
+    "customer.credit": { "risk": "write", "cost": { "arg": "amount" }, "args": { "amount": { "min": 1, "max": 200 } } },
+    "customer.read": { "risk": "read" },
+    "email.send": { "risk": "write", "args": { "body": { "max_length": 2000 } } }
+  },
+  "conflicts": [
+    ["repo.push", "deploy.production"],
+    ["deploy.production", "deploy.production"],
+    ["deploy.production", "db.migrate"],
+    ["db.migrate", "db.migrate"],
+    ["db.migrate", "customer.refund"]
+  ],
+  "budgets": [
+    { "name": "refunds", "on": ["customer.refund"], "cost": 500, "window_s": 60 },
+    { "name": "credits", "on": ["customer.credit"], "cost": 500, "window_s": 60 },
+    { "name": "emails", "on": ["email.send"], "calls": 5, "window_s": 60 }
+  ],
+  "approvers": ["ana", "ben"],
+  "approval_ttl_s": 120,
+  "agents": {
+    "coder": ["repo.push", "deploy.production"],
+    "dba": ["db.migrate"],
+    "support": ["customer.read", "customer.refund", "customer.credit", "email.send"]
+  },
+  "claims": [
+    { "never_together": ["repo.push", "deploy.production"] },
+    { "never_together": ["db.migrate", "customer.credit"] },
+    { "never_more_than": { "cost": 500, "on": ["customer.refund", "customer.credit"], "within_s": 60 } },
+    { "never_after": { "first": "customer.read", "then": "email.send" } },
+    { "never_without": { "capability": "db.migrate", "people": 2 } }
+  ]
+}

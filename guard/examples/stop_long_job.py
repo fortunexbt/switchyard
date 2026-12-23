@@ -13,6 +13,7 @@ import hashlib
 import sys
 import sysconfig
 import threading
+import time
 from pathlib import Path
 
 from switchyard_guard import Guard, Policy, Stopped, checkpoint
@@ -36,13 +37,14 @@ def main() -> None:
 
     timer = threading.Timer(stop_after, guard.stop, kwargs={"reason": "operator pressed stop"})
     timer.start()
+    started = time.monotonic()
     try:
         digests = hash_tree(str(directory))
         print(f"finished before the stop: {len(digests)} files hashed")
     except Stopped as stopped:
         receipt = stopped.receipt
-        print(f"stopped after {len(hashed)} files, {receipt.duration_ms:.0f} ms in")
-        print(f"receipt: {receipt.status} {receipt.code}, result fingerprint {receipt.result_fingerprint}")
+        print(f"stopped after {len(hashed)} files, {(time.monotonic() - started) * 1000:.0f} ms in")
+        print(f"receipt: {receipt.code}, result fingerprint {receipt.result}")
     finally:
         timer.cancel()
 

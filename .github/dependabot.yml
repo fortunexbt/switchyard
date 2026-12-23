@@ -1,11 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: pip
-    directory: /backend
+    directory: /guard
     schedule:
       interval: weekly
     groups:
-      python-runtime:
+      python:
         patterns: ["*"]
   - package-ecosystem: npm
     directory: /frontend
