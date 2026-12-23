@@ -74,6 +74,7 @@ Look: the inside of a signal box in daylight. Blue matchboard, white enamel, bra
 python3 -m venv .venv && .venv/bin/pip install -e "guard[test]" ruff mypy
 cd frontend && npm ci && npm run dev      # the page
 scripts/check.sh                          # everything CI runs
+cd frontend && npm run test:browser       # drives the built page in chromium and webkit
 .venv/bin/python guard/tests/vectors.py   # after a change to the engine
 ```
 
