@@ -35,7 +35,7 @@
         </header>
         <div class="say">
           <h1 id="mission">Put a signal box between your agents and anything that matters, and prove it holds.</h1>
-          <p>Say what must never happen. The search tries calls, approvals, stops and clock moves in every order against the gate that will enforce your rules, then plays you the shortest way to break them.</p>
+          <p>Say what must never happen. The search plays you the shortest way your rules still allow it.</p>
         </div>
         <figure class="track">
           <canvas id="diagram" role="img" aria-label="Track plan of the policy"></canvas>
@@ -146,15 +146,18 @@ switchyard prove policy.json</code></pre>
           <h3>Guard a Python tool</h3>
           <pre><code>from switchyard_guard import Guard, JsonlLedger, Policy
 
-guard = Guard(Policy.load("policy.json"), ledger=JsonlLedger("ledger.jsonl"))
+guard = Guard(Policy.load("policy.json"), JsonlLedger("ledger.jsonl"))
 
-@guard.tool("customer.refund", risk="write")
-def refund(customer: str, amount: int): ...</code></pre>
+@guard.gated("customer.refund", "write")
+def refund(amount: int): ...
+
+with guard.agent("support"):
+    refund(40)</code></pre>
           <h3>Put it in front of an MCP server</h3>
           <pre><code>switchyard proxy --policy policy.json --box .switchyard -- npx your-mcp-server
-switchyard stop --box .switchyard</code></pre>
+switchyard stop .switchyard</code></pre>
           <h3>Check the ledger later</h3>
-          <pre><code>switchyard verify .switchyard/ledger.jsonl --policy policy.json</code></pre>
+          <pre><code>switchyard verify .switchyard --policy policy.json</code></pre>
         </div>
         <div class="numbers" id="numbers"><!--numbers--></div>
       </section>

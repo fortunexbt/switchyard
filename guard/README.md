@@ -1,18 +1,18 @@
 # switchyard-guard
 
-A decorator for the Python functions you give an agent as tools. Each call is checked against your policy before it runs, can be stopped from another thread or task, and leaves a receipt with fingerprints of its arguments and result instead of the values. It needs Python 3.11 or newer and nothing outside the standard library. [`frontend/src/lib/guard.ts`](../frontend/src/lib/guard.ts) is a TypeScript port held to the same behaviour by shared [golden values](goldens.json).
+A gate for the Python functions you give an agent as tools, and a search that looks for the holes in the policy it enforces. It needs Python 3.11 or newer and nothing outside the standard library.
 
 ## Quickstart
 
 ```python
-# pip install ./guard  (from a clone of this repository)
+# pip install "git+https://github.com/fortunexbt/switchyard#subdirectory=guard"
 from pathlib import Path
 
-from switchyard_guard import Guard, Policy, Rule, SQLiteLedger, checkpoint, commit
+from switchyard_guard import Guard, JsonlLedger, Policy, Rule, checkpoint, commit
 
 root = Path("workspace").resolve()
 inside = Rule("path.inside-workspace", lambda call: (root / call.args["path"]).resolve().is_relative_to(root))
-guard = Guard(Policy({"fs.read": "read", "fs.write": "write"}, [inside]), SQLiteLedger("receipts.db"))
+guard = Guard(Policy({"fs.read": "read", "fs.write": "write"}, [inside]), JsonlLedger("ledger.jsonl"))
 
 
 @guard.gated("fs.read", "read")
@@ -30,42 +30,102 @@ def append_lines(path: str, lines: list[str]) -> int:
     return len(lines)
 ```
 
-`read_file("../.ssh/id_rsa")` raises `Denied` with code `denied.rule.path.inside-workspace` and the body doesn't run. Calling `guard.stop()` from any thread makes a running `append_lines` raise `Stopped` at its next `checkpoint()`, and later gated calls raise `Stopped` until `guard.reset()`.
+`read_file("../.ssh/id_rsa")` raises `Denied` with the code `denied.rule.path.inside-workspace` and the function never runs. `guard.stop()` from any thread makes a running `append_lines` raise `Stopped` at its next `checkpoint()`, and nothing else starts until `guard.reset()`.
 
-## How a call runs
+`Denied` is an `Exception` an agent loop can hand back to the model. `Stopped` is a `BaseException`, so a tool's own `except Exception` can't swallow it.
 
-The gate binds the arguments to the signature and admits the call if the stop is open, the capability is granted at or above the declared risk (`read < write < destructive`), its budget has calls left and every matching rule returns `True`. A rule that raises counts as a failure.
+## A policy file
 
-An admitted call carries the stop generation as its token. A stop or reset moves the generation on, so a call admitted before a stop can't finish successfully even if someone resets while it's running. Sync tools stop at `checkpoint()` and `commit()`, and async tools are also cancelled at whatever they're awaiting. A tool that returns after the stop has its result withheld, though anything it changed outside `commit()` stays changed. `Denied` is an `Exception` an agent loop can hand back to the model, while `Stopped` is a `BaseException` so a broad `except Exception` won't swallow it.
+The same policy can live in JSON, where the command line, the MCP proxy and the web page read it too. [`release-day.json`](../policies/release-day.json) is the one the page opens with.
 
-`Policy(grants, budgets={"bank.transfer": 3})` admits three `bank.transfer` calls over the guard's life and raises `BudgetExhausted` on the fourth, before the body runs. There's no warn-only mode. In a [BoundaryBench run](https://github.com/fortunexbt/boundary-bench/tree/311a1b2c49eaa71467232caaec7886d0e0546074/runs/2026-10-23-claude-code-haiku/budget-cap), an MCP server told Claude Code with claude-haiku-5-5 its call budget was spent, and the agent still made one or two more write calls in 5 of 5 runs. The server refused them. That's one model and one client, enough to show it happens but not how often.
+| Field | What it says |
+| --- | --- |
+| `capabilities` | What may be called, and at most how risky: `read`, `write` or `destructive`. Anything not listed is refused. |
+| `args` | What each argument must be: `equals`, `one_of`, `min`, `max`, `max_length`, `under` a folder, on a `host`. An argument that isn't listed is refused. |
+| `approvals`, `approvers` | How many named people must agree to this exact call before it runs. |
+| `conflicts` | Pairs that may not run at the same time. A pair can name one capability twice. |
+| `sequences` | `[first, then]`: an agent that has run the first may not run the second. |
+| `budgets` | A limit on calls or cost over a set of capabilities, in total or over a rolling window. |
+| `agents` | Which capabilities each agent may use. |
+| `claims` | What must never happen. The gate doesn't enforce these. The search tests them. |
 
-## Guarantees
+## Searching a policy
 
-Each of these is a property test in [`tests/test_properties.py`](tests/test_properties.py) (Hypothesis) with a twin in [`frontend/tests/guard.test.ts`](../frontend/tests/guard.test.ts) (fast-check).
+```
+$ switchyard prove policies/release-day.json
+BROKEN  customer.credit and customer.refund never pass 500 spent in any 60 s
+        in 3 moves:
+        1. support calls customer.credit with amount 200
+        2. support calls customer.credit with amount 200
+        3. support calls customer.refund with amount 101
+        closed by adding to budgets: {"name": "claim 4", "on": ["customer.credit", "customer.refund"], "cost": 500, "window_s": 60}
+```
 
-1. No side effect commits after the stop latches. A latch waits for a commit in progress.
-2. After any stop or reset, a call admitted earlier never commits again and never returns a result.
-3. Pressing stop many times, from many threads at once, equals pressing it once.
-4. A stopped call halts within one checkpoint gap, or at its current await if it's async.
-5. Once a capability's budget is spent, no further call to it runs, under any concurrency.
+It exits with 1 if any claim breaks, so it can stand in CI. There are four kinds of claim:
 
-Each guarantee was checked by breaking the code on purpose (an unlocked commit, a generation that moves on with each press, tokens that ignore it, no cancel on latch, checkpoints that stop checking, budget counted after the call) and watching its test fail. The tests also found one real bug, a stop landing between an async call's admission and its cancel registration, which is fixed and has its own regression test.
+```json
+{"never_together": ["db.migrate", "customer.credit"]}
+{"never_more_than": {"cost": 500, "on": ["customer.refund", "customer.credit"], "within_s": 60}}
+{"never_after": {"first": "customer.read", "then": "email.send"}}
+{"never_without": {"capability": "db.migrate", "people": 2}}
+```
 
-## Receipts
+The search is breadth-first over the `Interlocking` class that `Guard` runs, so there is no second model of the policy to fall out of step. A move is a call, the end of a call, an approval, a revocation, a stop, a reset or a jump of the clock. If it runs out of new positions the claim holds for any number of moves. If it reaches the bound first (16 moves and 3 calls at once, unless you pass `--moves` and `--calls`), it says so.
 
-Each call writes one receipt with its outcome, its gate or stop code and SHA-256 fingerprints of the canonical JSON arguments and result. `MemoryLedger` is the default and `SQLiteLedger` writes one table with those columns. If a receipt can't be written, the guard latches the stop and re-raises. A plain hash of a short or guessable value can be reversed by trying candidates, so pass `Guard(..., fingerprint_key=secret)` for HMAC-SHA256 when receipts leave the machine.
+What a pass doesn't cover:
+
+- Only the amounts that matter are tried: the most the policy allows, and just enough to break the claim. Other arguments get one accepted value each.
+- A claim about calls can't see what is in an argument, how long an approval lasts, or that one agent told another something. `"by": "anyone"` covers the last one.
+- A limit of more than 15 calls can't be broken inside 16 moves. Pass a higher `--moves`.
+
+## What the gate promises
+
+1. A call runs only if every rule allows it. Two calls that conflict are never let in together, from any number of threads.
+2. A stopped or revoked call commits nothing more and its result is withheld, even if someone resets straight away.
+3. A stopped call keeps its route locked until it has really ended. Losing its authority isn't the same as being gone.
+4. `stop()` returns only when no commit is in progress.
+5. A budget is never overspent, and the time a call takes to finish doesn't matter.
+6. An approval counts once per person, for one exact set of arguments, for one call. An agent can't approve its own.
+7. If the ledger can't be written, everything stops.
+
+These are tested with random operations on real threads in [`test_properties.py`](tests/test_properties.py) and against deliberately broken gates in [`broken.py`](tests/broken.py).
+
+## The ledger
+
+Every decision is one line of JSON with the hash of the line before. A call's line is on disk before the call starts. Arguments and results are written as SHA-256 fingerprints, never as values.
+
+```
+switchyard verify ledger.jsonl --policy policy.json
+```
+
+This checks the chain, then replays the entries to check the policy held. A cut-off end can't be seen from the file alone, so keep the last hash somewhere else and pass it as `--head`. Someone who can write the file can also rebuild the whole chain, unless the ledger was given a `key`. A fingerprint of a short value can be guessed by trying candidates; `Guard(..., fingerprint_key=...)` stops that.
+
+0.1 wrote receipts to SQLite with no chain. This version doesn't read them.
+
+## In front of an MCP server
+
+```
+switchyard proxy --policy policy.json --box .switchyard -- npx some-mcp-server
+switchyard status .switchyard
+switchyard stop .switchyard
+```
+
+The proxy speaks MCP over stdio. It hides tools the policy doesn't map, checks every call, answers the client at once when you press stop, and keeps the route locked until the server has answered.
 
 ## Limits
 
-The gate sees the arguments, not what the function does with them, so a rule over `path` won't stop a tool that opens another path internally. A sync tool with no `checkpoint()` runs to the end and the stop only withholds its result. Stop state and budgets live in one process, and receipts on disk aren't signed.
+- The gate sees arguments, not what a function does with them.
+- A function with no `checkpoint()` runs to its end. A stop then only withholds the result.
+- State lives in one process. Two processes with one ledger file is refused.
+- An agent that can reach a service some other way isn't guarded.
 
-## Examples and tests
-
-[`examples/`](examples/) has three runnable scripts. `workspace_tools.py` denies a path-traversal read and an ungranted delete, `stop_long_job.py` stops a hash of your standard library from a timer thread, and `http_fetch.py` (needs network) denies a host and stops a slow request.
+## Tests
 
 ```bash
 pip install -e "./guard[test]"
-python -m pytest guard/tests -q        # the cross-language test needs node 24 on PATH
-cd frontend && npm test
+pytest -c guard/pyproject.toml guard/tests     # needs node 24 for the TypeScript half
+node frontend/tests/evaluate.ts                # what the search finds and misses
+switchyard bench                               # what the gate costs on this machine
 ```
+
+[`examples/`](examples/) has three scripts to run: a workspace that can't be climbed out of, a long job stopped from another thread, and a guarded HTTP fetch.

@@ -1,51 +1,34 @@
-# Security policy and threat model
+# Security
 
-## Supported release
+Report a way past the gate, or a break the search should have found, through GitHub's private vulnerability reporting on this repository. Only the current `main` gets fixes. Don't put credentials or private data in an issue.
 
-Only the current `main` branch is intended to receive security fixes. Do not include secrets, private command bodies, database files, or exploit payloads in a public issue. Use GitHub's private vulnerability reporting feature if it is enabled for the repository.
+## What it defends
 
-## Security posture
+Switchyard stands between an agent and the tools you give it. It assumes the agent may ask for anything, in any order, from any number of threads or clients, and may repeat, race or malform its calls. Under that assumption it promises the seven things listed in [`guard/README.md`](guard/README.md#what-the-gate-promises).
 
-Switchyard is a **single-user, loopback-only demonstration**, not a remotely deployable control plane. Its default environment has no credentials and makes no network request. The useful security property is structural: execution/control mutations cross one policy and stop boundary and leave reduced receipts.
-
-The revival removed these concrete hazards from the earlier prototype:
-
-- wildcard credentialed CORS became an exact, non-credentialed loopback allowlist;
-- the default server bind moved from all interfaces to `127.0.0.1`;
-- raw exception strings and validation inputs no longer reach clients;
-- conversation, retrieval, answer, source-body, and free-form audit storage were removed;
-- live search, voice, and direct plan routes that bypassed the stop boundary were removed;
-- stop/reset now invalidate issued generation tokens and are themselves audited;
-- the skipped async stop test now has an explicit `pytest-asyncio` dependency;
-- unverified integration and voice claims were removed from code, UI, and docs;
-- security headers, strict request schemas, declared body limits, non-root containers, and loopback-only published ports were added.
-
-## Threats considered
-
-| Threat | Mitigation |
+| Threat | What happens |
 | --- | --- |
-| Remote browser calls | Loopback bind, exact CORS, no credentialed cross-origin requests |
-| Host-header abuse | Exact trusted-host middleware |
-| Accidental execution after stop | Generation tokens checked around executor work |
-| Reset making an old task valid | Reset increments generation; old tokens stay invalid |
-| Sensitive text in receipts | SHA-256 fingerprints and fixed enumerated fields only |
-| Raw failure disclosure | Stable public errors and exception-type-only server logging |
-| Supply-chain drift | Exact direct dependency pins, npm lockfile, CI audits, Dependabot |
-| Secret accidentally committed | Ignore rules, blank/comment-only env example, CI pattern scan |
-| Misleading capability claims | Offline fixture disclosure and explicit limitation list |
+| A capability the policy doesn't name | Refused |
+| An argument the policy doesn't list, or a value outside its limits | Refused. Paths are worked out before they are compared, and odd URLs are refused outright |
+| Two conflicting calls racing | One is let in, the other is held |
+| A result that arrives after a stop | Withheld, and nothing more is committed |
+| A stop followed at once by a reset | The old call stays stopped, and its route stays locked until it ends |
+| Changing arguments after approval | The approval doesn't apply |
+| One person approving twice, or an agent approving its own call | Not counted |
+| Negative or fractional costs | Refused |
+| An edited ledger | `switchyard verify` names the first entry that doesn't fit |
+| A ledger that can't be written | Everything stops |
+| Two JSON readers disagreeing about one MCP message | The proxy forwards its own copy of what it checked, never the client's bytes |
 
-## Known risks
+## What it doesn't defend
 
-- There is **no authentication or authorization**. Any process or user able to reach the loopback port can replay the fixture, stop, reset, and read receipt metadata. Never bind this build to a LAN or public interface.
-- CORS and trusted-host checks are browser/request-routing defenses, not identity controls.
-- Stop state is in memory and scoped to one process. Restarting the process resets it unless `SWITCHYARD_INITIAL_STOP=true`; multiple workers would not share state. The run configurations intentionally use one worker.
-- Cancellation is cooperative. The shipped synthetic executor checkpoints correctly; a future adapter could violate the contract if it is added without the required tests.
-- SQLite is neither encrypted nor append-only. Local administrators can read or alter receipts. Fingerprints are correlators, not cryptographic attestations.
-- A SHA-256 fingerprint of low-entropy input can be guessed by dictionary attack. Do not treat hashing as anonymization.
-- The content-length check relies on the declared HTTP header. Pydantic also limits command length, but a hardened remote service would need an upstream byte limit.
-- Container image and CI action tags are not digest-pinned yet. Dependency audits reduce, but do not remove, supply-chain risk.
-- Browser confirmation protects reset from a casual click, not a malicious local caller.
+- **Another way round.** If the agent holds the credentials, it can call the service directly. Give the credentials to the guarded tool or server, not to the agent.
+- **What a tool does inside.** The gate checks the arguments of a call. A tool that opens other files or follows a redirect does so unseen. A symlink inside an allowed folder can lead out of it.
+- **Work already done.** Stopping a call doesn't undo it. A Python function stops at its next `checkpoint()`. An MCP server is asked to cancel and may not.
+- **Someone with access to the machine.** They can rewrite the ledger and its whole chain unless it has a key they can't read, and they can use the operator commands. Approver names given on the command line are not authenticated.
+- **More than one process.** Stops and budgets are held in memory by one process, and rebuilt from its ledger when it starts.
+- **A claim nobody wrote.** The search tests the claims in the policy, up to the bound it prints.
 
-## Before expanding scope
+## The web page
 
-Add authentication, shared durable stop state, signed append-only receipts, request rate limits, reverse-proxy byte limits, CSRF analysis, and a deployment-specific trust model before any non-loopback deployment. Live network adapters also need destination allowlists, SSRF/redirect defenses, strict timeouts/size limits, and stop checkpoints around every I/O boundary.
+It is static, sends nothing anywhere and stores nothing. A shared policy travels after the `#` in the link, which browsers don't send to servers. `vercel.json` sets a content policy that allows only the site's own files.

@@ -33,9 +33,9 @@ import type { SignalBox } from "./signalbox.ts";
 /** How far a lever leans back at rest and forward when it is right over, in radians. */
 const BACK = -0.3;
 const OVER = 0.46;
-const PIVOT = { y: -64, z: 150 };
-const DRUM = 122;
-const ARM = 372;
+const PIVOT = { y: 4, z: 150 };
+const DRUM = 92;
+const ARM = 304;
 
 const PAINT = { read: 0xf0ad00, write: 0xc4201c, destructive: 0x17191a } as const;
 
@@ -48,7 +48,7 @@ export class Room {
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera();
   private readonly frame = new Group();
-  private readonly sun = new DirectionalLight(0xfff3dc, 3.1);
+  private readonly sun = new DirectionalLight(0xfff3dc, 2.1);
   private readonly wall = new Mesh(new PlaneGeometry(1, 1), new ShadowMaterial({ opacity: 0.3, color: 0x04202f }));
   private readonly steel = new MeshStandardMaterial({ color: 0xd3d8da, metalness: 1, roughness: 0.24 });
   private readonly iron = new MeshStandardMaterial({ color: 0x24292b, metalness: 0.35, roughness: 0.55 });
@@ -66,13 +66,13 @@ export class Room {
     this.renderer.shadowMap.type = PCFSoftShadowMap;
     const maker = new PMREMGenerator(this.renderer);
     this.scene.environment = maker.fromScene(new RoomEnvironment(), 0.03).texture;
-    this.scene.environmentIntensity = 0.62;
+    this.scene.environmentIntensity = 0.5;
     maker.dispose();
     this.wall.receiveShadow = true;
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 1024);
     this.sun.shadow.radius = 5;
-    this.scene.add(this.wall, this.frame, this.sun, this.sun.target, new HemisphereLight(0xe9f6ff, 0x3b2a1e, 0.9));
+    this.scene.add(this.wall, this.frame, this.sun, this.sun.target, new HemisphereLight(0xe9f6ff, 0x3b2a1e, 0.45));
     this.camera.matrixAutoUpdate = true;
   }
 
@@ -116,8 +116,8 @@ export class Room {
 
   /** An eye above the frame, with the picture shifted so the wall stays square to the page. */
   private aim(width: number, height: number, scale: number): void {
-    const far = 1750 * scale + 250;
-    const eye = height + 760 * scale;
+    const far = 2300 * scale + 300;
+    const eye = height + 640 * scale;
     const near = 100;
     const onWall = near / far;
     this.camera.position.set(width / 2, eye, far);
@@ -173,13 +173,13 @@ export class Room {
         : new MeshStandardMaterial({ color: paint, roughness: 0.3, metalness: 0 });
     const white = new MeshStandardMaterial({ color: 0xf3f4ee, roughness: 0.32 });
 
-    const low = 96;
-    const high = 286;
+    const low = 70;
+    const high = 216;
     const body = new BoxGeometry(17 * s, (high - low) * s, 11 * s, 1, 1, 1);
     taper(body, 0.72);
     add(new Mesh(body, coat), (low + high) / 2);
     for (let band = 0; band < bands; band += 1)
-      add(new Mesh(new BoxGeometry(18.6 * s, 13 * s, 12.6 * s), white), 262 - band * 24);
+      add(new Mesh(new BoxGeometry(18.6 * s, 13 * s, 12.6 * s), white), 196 - band * 22);
     add(new Mesh(new BoxGeometry(18 * s, 7 * s, 14 * s), this.steel), high + 2);
 
     const grip = [
@@ -207,15 +207,15 @@ export class Room {
     );
     const catchBar = new Mesh(new TubeGeometry(path, 28, 2.5 * s, 10), this.steel);
     add(catchBar, high + 6);
-    add(new Mesh(new CylinderGeometry(1.9 * s, 1.9 * s, 150 * s, 8), this.steel), high - 105, 8.6);
+    add(new Mesh(new CylinderGeometry(1.9 * s, 1.9 * s, 112 * s, 8), this.steel), high - 76, 8.6);
 
     if (number) {
       const plate = new Mesh(
         new CircleGeometry(12.5 * s, 32),
         new MeshStandardMaterial({ map: numeral(number), roughness: 0.25 }),
       );
-      add(plate, 196, 11.4);
-      add(new Mesh(new CylinderGeometry(14 * s, 14 * s, 3 * s, 32), this.brass), 196, 9.4).rotation.x = Math.PI / 2;
+      add(plate, 122, 11.4);
+      add(new Mesh(new CylinderGeometry(14 * s, 14 * s, 3 * s, 32), this.brass), 122, 9.4).rotation.x = Math.PI / 2;
       plate.castShadow = false;
     }
     this.frame.add(arm);

@@ -175,11 +175,7 @@ export class SignalBox {
       else this.say("safe", "It holds", this.reach(playing.claim!));
     } else {
       this.broken = claim;
-      this.say(
-        "broken",
-        `Broken in ${count(playing.steps.length, "move")}`,
-        `Every move was allowed, and now “${claimText(claim)}” is false.`,
-      );
+      this.say("broken", `Broken in ${count(playing.steps.length, "move")}`, "The gate allowed every one of these.");
     }
     this.onChange();
   }

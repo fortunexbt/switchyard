@@ -9,9 +9,9 @@ export function claimRow(index: number, text: string, proof: Proof | undefined, 
   const answer = !proof
     ? "Searching"
     : !proof.holds
-      ? `Breaks in ${proof.moves} ${proof.moves === 1 ? "move" : "moves"}`
+      ? `Breaks in ${proof.moves}`
       : proof.exhausted
         ? "Holds"
-        : `Holds for ${proof.moves} moves`;
+        : `Holds for ${proof.moves}`;
   return `<li><button type="button" class="claim ${state}" data-claim="${index}"${chosen ? ' aria-current="true"' : ""}><b>${index + 1}</b><span>${html(text)}</span><em>${answer}</em></button></li>`;
 }

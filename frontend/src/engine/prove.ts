@@ -26,7 +26,7 @@ export type Proof = {
   untried: string[];
 };
 type Options = { moves?: number; trains?: number; maxStates?: number; Machine?: typeof Interlocking };
-type Node = { core: Interlocking; watch: Watch; parent: Node | null; step: Step | null; depth: number };
+export type Node = { core: Interlocking; watch: Watch; parent: Node | null; step: Step | null; depth: number };
 
 export function impliedClaims(policy: Policy): Claim[] {
   return [
@@ -115,7 +115,7 @@ export function acceptedArguments(cap: Capability): Record<string, unknown> | nu
   return args;
 }
 
-class Search {
+export class Search {
   policy: Policy;
   readonly capabilities: string[];
   private readonly claim: Claim;

@@ -23,6 +23,8 @@ export class Diagram {
   private height = 0;
   private scale = 1;
   private area: Area = { left: 0, right: 0, top: 0, gap: 0 };
+  /** Where the column of names ends and the train describers begin. */
+  private names = 0;
   private roads = new Map<string, { points: Point[]; lamps: Point[] }>();
 
   private readonly canvas: HTMLCanvasElement;
@@ -58,7 +60,15 @@ export class Diagram {
     const { plan } = this.box;
     const { small } = this;
     const gap = (this.height - (small ? 24 : 40)) / plan.rows.length;
-    this.area = { left: small ? 76 : 138, right: this.width - (small ? 14 : 26), top: gap * 0.74 + (small ? 10 : 16), gap };
+    const c = this.context;
+    c.font = this.font(700);
+    this.names = Math.max(...plan.rows.map((name, index) => c.measureText(`${index + 1}  ${name}`).width)) + (small ? 12 : 26);
+    this.area = {
+      left: this.names + (small ? 66 : 122),
+      right: this.width - (small ? 12 : 104),
+      top: gap / 2 + (small ? 12 : 20),
+      gap,
+    };
     this.roads.clear();
     for (const name of plan.rows) {
       const points = road(plan, name, this.area);
@@ -106,22 +116,23 @@ export class Diagram {
         4,
         ROAD,
       );
+      c.textBaseline = "middle";
+      c.font = this.font(700);
       c.fillStyle = INK;
-      c.textBaseline = "alphabetic";
-      c.font = `700 ${small ? 12 : 14.5}px Cabin, sans-serif`;
-      const baseline = y - (small ? 9 : 12);
-      const label = `${index + 1}  ${name}`;
-      c.fillText(label, area.left + (small ? 6 : 16), baseline);
-      const start = area.left + (small ? 12 : 24) + c.measureText(label).width;
+      c.fillText(`${index + 1}  ${name}`, small ? 6 : 16, y + 1);
+      if (small) continue;
       const notes = [
-        cap.approvals ? `${cap.approvals} people` : "",
-        plan.single.has(name) ? "one at a time" : "",
-        ...policy.sequences.filter(([, then]) => then === name).map(([first]) => `not after ${first}`),
+        cap.approvals ? `${cap.approvals} ${cap.approvals === 1 ? "person" : "people"}` : "",
+        ...policy.sequences.filter(([, then]) => then === name).map(([first]) => `after ${plan.rows.indexOf(first) + 1}: no`),
       ].filter(Boolean);
-      c.font = `${small ? 10.5 : 12.5}px Cabin, sans-serif`;
+      c.font = this.font(400);
       c.fillStyle = FAINT;
-      if (notes.length) c.fillText(notes.join(", "), start, baseline);
+      c.fillText(notes.join(", "), area.right + 14, y + 1);
     }
+  }
+
+  private font(weight: number): string {
+    return `${weight} ${this.small ? 11.5 : 15}px Cabin, sans-serif`;
   }
 
   draw(seconds: number): void {
@@ -191,7 +202,7 @@ export class Diagram {
   private describer(y: number, train: Train | undefined, seconds: number): void {
     const c = this.context;
     const { small } = this;
-    const [x, w, h] = small ? [6, 56, 16] : [14, 98, 22];
+    const [x, w, h] = small ? [this.names, 48, 16] : [this.names, 90, 22];
     c.fillStyle = "#11191d";
     c.beginPath();
     c.roundRect(x, y - h / 2, w, h, 3);

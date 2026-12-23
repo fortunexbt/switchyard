@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
+# Everything CI runs. Needs .venv with "guard[test]", ruff and mypy, and node 24.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-"$repo_root/.venv/bin/python" -m pytest -c "$repo_root/guard/pyproject.toml" "$repo_root/guard/tests" -q -p no:asyncio
-PYTHONPATH="$repo_root/backend" "$repo_root/.venv/bin/python" -m pytest \
-  -c "$repo_root/backend/pytest.ini" "$repo_root/backend/tests" -q
-"$repo_root/.venv/bin/python" -m compileall -q "$repo_root/backend/app"
-"$repo_root/.venv/bin/python" -m pip_audit -r "$repo_root/backend/requirements.txt" --strict
-
-(cd "$repo_root/frontend" && npm test && npm run typecheck && npm run build && npm audit --audit-level=high)
-"$repo_root/scripts/scan-secrets.sh"
+.venv/bin/ruff check guard
+.venv/bin/mypy --config-file guard/pyproject.toml guard/src
+.venv/bin/python -m pytest -c guard/pyproject.toml guard/tests -q
+(cd frontend && npm run lint && npm test && npm run build && npm audit --audit-level=high)
+scripts/scan-secrets.sh
