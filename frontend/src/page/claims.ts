@@ -10,8 +10,6 @@ export function claimRow(index: number, text: string, proof: Proof | undefined, 
     ? "Searching"
     : !proof.holds
       ? `Breaks in ${proof.moves}`
-      : proof.exhausted
-        ? "Holds"
-        : `Holds for ${proof.moves}`;
+      : `Holds<small>${proof.exhausted ? "" : `to ${proof.moves} moves, `}${proof.trains} calls at once</small>`;
   return `<li><button type="button" class="claim ${state}" data-claim="${index}"${chosen ? ' aria-current="true"' : ""}><b>${index + 1}</b><span>${html(text)}</span><em>${answer}</em></button></li>`;
 }

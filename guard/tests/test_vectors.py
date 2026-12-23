@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import vectors
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from switchyard_guard import Policy, canonical_json, prove
@@ -32,6 +32,7 @@ def typescript(jobs: object) -> object:
 
 @settings(max_examples=5, deadline=None)
 @given(seeds=st.lists(st.integers(1_000, 10**9), min_size=20, max_size=20, unique=True))
+@example(seeds=list(range(1_000, 1_020)))  # CI found this one: day 1000 breaks a claim that is false on purpose.
 def test_random_days_come_out_the_same_in_typescript(seeds: list[int]) -> None:
     jobs = [{"policy": vectors.BUSY, "steps": vectors.script(seed, 80)} for seed in seeds]
     want = [vectors.replay(job["policy"], job["steps"]) for job in jobs]

@@ -24,7 +24,7 @@ BROKEN  customer.credit and customer.refund never pass 500 spent in any 60 s
 
 Give it a policy and what must never happen, and it returns the shortest sequence of overlapping calls, approvals, stops and clock moves that breaks it. It searches the gate that will enforce the policy, not a model of it, and the page plays the answer as trains.
 
-When nothing is found it says how far it looked. If it ran out of new positions, the claim holds for any number of moves. Otherwise it holds up to the bound, and no further.
+When nothing is found it says how far it looked. If it ran out of new positions, the claim holds for any number of moves. Otherwise it holds up to the bound, and no further. Either way the bound includes how many calls may overlap. It is 16 moves and 3 calls at once unless you change it.
 
 ### How far to trust it
 
