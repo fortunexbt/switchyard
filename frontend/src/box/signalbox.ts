@@ -76,6 +76,7 @@ export class SignalBox {
     this.proofs = proofs;
     if (!same) this.plan = planTracks(policy);
     this.clear();
+    this.say("plain", "All quiet", "Pull a lever, or let the agents work.");
   }
 
   private clear(): void {

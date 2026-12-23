@@ -11,6 +11,7 @@ export function register(box: SignalBox) {
   let changed: number | null = null;
   let length = -1;
   let owner: unknown = null;
+  let visible = false;
 
   /** The entries, with one amended if the visitor has been at the book. */
   const entries = (): Entry[] =>
@@ -30,7 +31,14 @@ export function register(box: SignalBox) {
       : `${from}: ${count(rows.length, "entry", "entries")}, chain intact${withPolicy ? ", and every decision follows the policy" : ""}.`;
   };
 
+  // Checking hashes every entry again, so it waits until the book is in view.
+  new IntersectionObserver(([entry]) => {
+    visible = entry!.isIntersecting;
+    draw();
+  }).observe(get("register"));
+
   const draw = (force = false) => {
+    if (!visible) return;
     if (owner !== box.box) {
       owner = box.box;
       changed = null;

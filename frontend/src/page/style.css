@@ -1153,3 +1153,10 @@ footer {
     padding: 22px var(--edge);
   }
 }
+
+/* No WebGL: the plates become the levers. */
+.no-webgl .plate {
+  display: flex;
+  margin-top: 60px;
+  min-height: 54px;
+}

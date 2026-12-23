@@ -1,5 +1,5 @@
 // Works out the first screen at build time, so the page arrives with a real result in it.
-// The browser runs the same search again when it loads.
+// The browser searches again as soon as the policy changes.
 
 import { claimText } from "../engine/claims.ts";
 import { Policy, type PolicyDocument } from "../engine/policy.ts";

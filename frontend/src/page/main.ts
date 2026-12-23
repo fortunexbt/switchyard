@@ -1,12 +1,12 @@
 import release from "../../../policies/release-day.json";
 import { ATTACKS, applies } from "../box/attacks.ts";
 import { Diagram } from "../box/diagram.ts";
-import { type Layout, Room } from "../box/room.ts";
+import type { Layout, Room } from "../box/room.ts";
 import { LOCKED, SignalBox } from "../box/signalbox.ts";
 import { Bells } from "../box/sound.ts";
 import { claimText } from "../engine/claims.ts";
 import { Policy, type PolicyDocument } from "../engine/policy.ts";
-import { type Proof, prove, repair } from "../engine/prove.ts";
+import { type Proof, repair } from "../engine/prove.ts";
 import { attackTable } from "./attack-table.ts";
 import { claimRow, html } from "./claims.ts";
 import { moveText } from "./moves.ts";
@@ -14,6 +14,9 @@ import { policyEditor } from "./policy-editor.ts";
 import type { Answer } from "./prover.ts";
 import { register } from "./register.ts";
 import { readLink } from "./share.ts";
+
+/** What the search said about the release day policy when the page was built. */
+declare const FIRST_PROOFS: Proof[];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -285,17 +288,20 @@ let play = 0;
 function usePolicy(policy: Policy, then = -1): void {
   ask += 1;
   searched = 0;
-  box.load(policy, []);
-  box.proofs = [];
-  diagram.relay();
   play = then;
   chosen = { tab: "claims", index: then };
+  layPolicy(policy, []);
+  worker.postMessage({ ask, document: policy.document() });
+}
+
+function layPolicy(policy: Policy, proofs: Proof[]): void {
+  box.load(policy, proofs);
+  diagram.relay();
   layLevers();
   drawBoard();
   editor.draw(policy);
   attacks.draw();
   draw();
-  worker.postMessage({ ask, document: policy.document() });
 }
 
 worker.onmessage = ({ data }: MessageEvent<Answer>) => {
@@ -382,32 +388,26 @@ box.instant = still.matches;
 new ResizeObserver(measure).observe($("bay"));
 new ResizeObserver(measure).observe($("diagram"));
 
-// The page arrives with the release day claims already searched. This run has to agree.
-const linked = readLink();
-const start = linked ?? new Policy(release as PolicyDocument);
-box.load(start, []);
 handleLevers();
-usePolicy(start);
-if (!linked) {
-  const proofs: Proof[] = start.claims.map((claim) => prove(start, claim));
-  box.proofs = proofs;
-  searched = -1e9;
-  choose(proofs.findIndex((proof) => !proof.holds));
+const linked = readLink();
+if (linked) usePolicy(linked);
+else {
+  // The page arrives with these claims searched, so the first train can leave at once.
+  layPolicy(new Policy(release as PolicyDocument), FIRST_PROOFS);
+  choose(FIRST_PROOFS.findIndex((proof) => !proof.holds));
 }
 window.addEventListener("hashchange", () => {
   const policy = readLink();
   if (policy) usePolicy(policy);
 });
 
-document.fonts.ready.then(() => {
-  try {
+// The diagram is live before the lever frame, which is most of the code, has been fetched.
+Promise.all([import("../box/room.ts"), document.fonts.ready])
+  .then(([{ Room }]) => {
     room = new Room($("frame") as HTMLCanvasElement, box);
-  } catch {
-    // Without WebGL the plates still work as buttons, and the diagram shows everything.
-    document.documentElement.classList.add("no-webgl");
-  }
-  measure();
-  document.documentElement.classList.add("ready");
-});
+    measure();
+  })
+  // Without WebGL the plates still work as buttons, and the diagram shows everything.
+  .catch(() => document.documentElement.classList.add("no-webgl"));
 
 Object.assign(window, { switchyard: { box, work } });
