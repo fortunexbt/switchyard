@@ -142,7 +142,8 @@ def _force_to_disk(descriptor: int) -> None:
     try:
         import fcntl
 
-        fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)  # On macOS, fsync alone stops at the drive's cache.
+        # On macOS, fsync alone stops at the drive's cache. Other systems don't have this.
+        fcntl.fcntl(descriptor, getattr(fcntl, "F_FULLFSYNC"))  # noqa: B009
     except (ImportError, AttributeError, OSError):
         os.fsync(descriptor)
 
