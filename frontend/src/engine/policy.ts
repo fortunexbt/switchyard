@@ -51,13 +51,16 @@ export class Policy {
 
   constructor(document: unknown) {
     if (!isObject(document)) throw new PolicyError("a policy is a JSON object");
-    only(document, ["name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools", "sequences", "claims"], "the policy");
+    only(
+      document,
+      ["name", "capabilities", "conflicts", "budgets", "approvers", "approval_ttl_s", "agents", "tools", "sequences", "claims"],
+      "the policy",
+    );
     if (document.capabilities === undefined) throw new PolicyError("the policy names no capabilities");
     if (!isObject(document.capabilities)) throw new PolicyError("capabilities must be an object");
     for (const key of ["conflicts", "sequences", "budgets", "approvers", "claims"])
       if (!Array.isArray(document[key] ?? [])) throw new PolicyError(`${key} must be a list`);
-    for (const key of ["agents", "tools"])
-      if (!isObject(document[key] ?? {})) throw new PolicyError(`${key} must be an object`);
+    for (const key of ["agents", "tools"]) if (!isObject(document[key] ?? {})) throw new PolicyError(`${key} must be an object`);
 
     this.name = document.name === undefined ? "" : text(document.name, "name", true);
     for (const [name, spec] of Object.entries(document.capabilities)) this.capabilities.set(name, capability(name, spec));
@@ -96,7 +99,10 @@ export class Policy {
             ]),
           );
     this.tools = new Map(
-      Object.entries((document.tools as object) ?? {}).map(([tool, name]) => [text(tool, "tool"), this.known(name, `tool ${tool}`)]),
+      Object.entries((document.tools as object) ?? {}).map(([tool, name]) => [
+        text(tool, "tool"),
+        this.known(name, `tool ${tool}`),
+      ]),
     );
     this.claims = list(document.claims).map((claim) => parseClaim(claim, (name, where) => this.known(name, where)));
     for (const { name, approvals } of this.capabilities.values())
@@ -195,7 +201,6 @@ function under(base: string, value: unknown): boolean {
 
 /** Is this an https URL to one of these hosts? Strict, because clients disagree about odd URLs. */
 function host(allowed: string[], value: unknown): boolean {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
   if (typeof value !== "string" || !/^https:\/\/[!-~]*$/i.test(value) || value.includes("\\")) return false;
   const name = value.slice(8).split(/[/?#]/, 1)[0]!.toLowerCase().replace(/:443$/, "");
   return /^[a-z0-9.-]+$/.test(name) && allowed.includes(name);

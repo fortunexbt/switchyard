@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from .claims import Claim, Watch
 from .interlocking import Interlocking
@@ -60,7 +60,7 @@ def implied_claims(policy: Policy) -> list[Claim]:
                   for cap in policy.capabilities.values() if cap.approvals]
 
 
-def prove(policy: Policy, claim: Claim, *, moves: int = 12, trains: int = 3, max_states: int = 200_000,
+def prove(policy: Policy, claim: Claim, *, moves: int = 16, trains: int = 3, max_states: int = 200_000,
           machine: type[Interlocking] = Interlocking) -> Proof:
     search = _Search(policy, claim, trains)
     if claim.kind != "never_more_than":
@@ -187,7 +187,7 @@ class _Search:
         return _Node(node.core.fork(), node.watch.fork(), node, step, node.depth + 1)
 
     def _moments(self, node: _Node) -> list[int]:
-        core, watch = node.core, node.watch
+        core = node.core
         moments = {at + budget.window_s * 1000 for budget in self.policy.budgets if budget.window_s is not None
                    for at, _ in core.spending(budget.name)}
         moments |= {at + self.policy.approval_ttl_s * 1000 for t in core.tickets.values() for at in t.approvals.values()}
@@ -263,30 +263,33 @@ class _Search:
         )
 
 
-def repair(policy: Policy, claim: Claim) -> Policy | None:
+class Repair(NamedTuple):
+    policy: Policy
+    field: str
+    rule: Any  # What was added to that field of the policy file.
+
+
+def repair(policy: Policy, claim: Claim) -> Repair | None:
     """The policy with one rule added that keeps the claim, or None if no single rule can."""
     document = policy.document()
-    if claim.kind == "never_together":
-        document["conflicts"].append(list(claim.on))
-    elif claim.kind == "never_after":
-        if claim.anyone:
-            return None  # The gate can't see what one agent tells another.
-        document.setdefault("sequences", []).append(list(claim.on))
-    elif claim.kind == "never_without":
+    if claim.kind == "never_without":
         [name] = claim.on
-        agents = policy.agents or {}
         # An agent's own approval never counts, so it can't be one of the people who are needed.
-        if claim.limit > len(policy.approvers):
-            return None
-        if any(name in agents.get(person, ()) for person in policy.approvers) and claim.limit > len(policy.approvers) - 1:
+        own = any(name in (policy.agents or {}).get(person, ()) for person in policy.approvers)
+        if claim.limit > len(policy.approvers) - own:
             return None
         document["capabilities"][name]["approvals"] = claim.limit
-    else:
-        document["budgets"].append(
-            {"name": f"claim {len(document['budgets']) + 1}", "on": list(claim.on), claim.unit: claim.limit}
-            | ({} if claim.within_s is None else {"window_s": claim.within_s})
-        )
-    return Policy.from_document(document)
+        return Repair(Policy.from_document(document), f"capabilities.{name}.approvals", claim.limit)
+    if claim.kind == "never_after" and claim.anyone:
+        return None  # The gate can't see what one agent tells another.
+    rule: Any = list(claim.on)
+    field = {"never_together": "conflicts", "never_after": "sequences"}.get(claim.kind, "budgets")
+    if claim.kind == "never_more_than":
+        rule = {"name": f"claim {len(document['budgets']) + 1}", "on": rule, claim.unit: claim.limit}
+        if claim.within_s is not None:
+            rule["window_s"] = claim.within_s
+    document.setdefault(field, []).append(rule)
+    return Repair(Policy.from_document(document), field, rule)
 
 
 def step_text(step: Step) -> str:

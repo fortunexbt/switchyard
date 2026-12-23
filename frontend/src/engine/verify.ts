@@ -1,9 +1,9 @@
 // Check a ledger without trusting the gate that wrote it, as guard/src/switchyard_guard/verify.py
 // does. It shares no code with interlocking.ts, so a bug there shows up here.
 
-import { claimText, Watch } from "./claims.ts";
 import { type Entry, GENESIS, hashOf } from "./box.ts";
-import { type Policy, RISKS } from "./policy.ts";
+import { claimText, Watch } from "./claims.ts";
+import { type Policy, RISKS, type Risk } from "./policy.ts";
 
 export type Finding = { seq: number; code: string; detail: string };
 
@@ -38,7 +38,8 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
     const fail = (code: string, detail: string) => found.push({ seq: entry.seq, code, detail });
     const { capability = "", agent = "", call = 0, ticket = "" } = entry;
     if (entry.event === "open") {
-      if (entry.policy !== policy.fingerprint) fail("policy.changed", "this stretch ran under a different policy from the one given");
+      if (entry.policy !== policy.fingerprint)
+        fail("policy.changed", "this stretch ran under a different policy from the one given");
     } else if (entry.event === "stop") {
       stopped = true;
       tickets.clear();
@@ -57,7 +58,8 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
     } else if (entry.event === "approve" && entry.code === "approved") {
       const waiting = tickets.get(ticket);
       if (!waiting) fail("approval.unknown", `${agent} approved ${ticket}, which was not waiting`);
-      else if (!policy.approvers.includes(agent) || agent === waiting.agent) fail("approval.person", `${agent} may not approve ${ticket}`);
+      else if (!policy.approvers.includes(agent) || agent === waiting.agent)
+        fail("approval.person", `${agent} may not approve ${ticket}`);
       else {
         waiting.people.set(agent, entry.at_ms);
         for (const watch of watches) watch.approve(ticket, agent);
@@ -71,7 +73,7 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
           fail("agent.not-allowed", `${agent} may not use ${capability}`);
         if (closed.has(`capability ${capability}`) || closed.has(`agent ${agent}`))
           fail("revoked.started", `call ${call} started after ${capability} or ${agent} was revoked`);
-        const level = RISKS.findIndex((risk) => risk === entry.risk);
+        const level = RISKS.indexOf(entry.risk as Risk);
         if (level < 0 || level > RISKS.indexOf(spec.risk))
           fail("risk.exceeded", `${capability} is granted for ${spec.risk}, not ${entry.risk}`);
         for (const [a, b] of policy.conflicts) {
@@ -128,7 +130,20 @@ export function audit(entries: readonly Entry[], policy: Policy): Finding[] {
   return found;
 }
 
-const TEXT = new Set(["event", "code", "prev", "agent", "tool", "capability", "risk", "ticket", "policy", "args", "result", "hash"]);
+const TEXT = new Set([
+  "event",
+  "code",
+  "prev",
+  "agent",
+  "tool",
+  "capability",
+  "risk",
+  "ticket",
+  "policy",
+  "args",
+  "result",
+  "hash",
+]);
 const WHOLE = new Set(["seq", "at_ms", "generation", "call", "cost"]);
 
 /** Read a ledger file. Throws with the line number of anything that is not an entry. */
@@ -144,11 +159,16 @@ export function parseLedger(text: string): Entry[] {
       } catch {
         throw bad("is not JSON");
       }
-      if (typeof data !== "object" || data === null || !["seq", "at_ms", "event", "code", "generation", "prev", "hash"].every((key) => key in data))
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !["seq", "at_ms", "event", "code", "generation", "prev", "hash"].every((key) => key in data)
+      )
         throw bad("is not a ledger entry");
       for (const [key, value] of Object.entries(data)) {
         if (!TEXT.has(key) && !WHOLE.has(key)) throw bad(`has an unknown field, ${key}`);
-        if (TEXT.has(key) ? typeof value !== "string" : !Number.isInteger(value)) throw bad(`has the wrong kind of value in ${key}`);
+        if (TEXT.has(key) ? typeof value !== "string" : !Number.isInteger(value))
+          throw bad(`has the wrong kind of value in ${key}`);
       }
       return data as Entry;
     });

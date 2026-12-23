@@ -4,7 +4,7 @@
 
 import { type Claim, Watch } from "./claims.ts";
 import { Interlocking } from "./interlocking.ts";
-import { type Args, type Capability, constraintHolds, Policy } from "./policy.ts";
+import { type Args, type Budget, type Capability, constraintHolds, Policy } from "./policy.ts";
 
 export type Request = { tool: string; capability: string; risk: Capability["risk"]; args: Args; agent: string };
 export type Step =
@@ -47,14 +47,14 @@ export function impliedClaims(policy: Policy): Claim[] {
 }
 
 export function prove(given: Policy, claim: Claim, options: Options = {}): Proof {
-  const { moves = 12, trains = 3, maxStates = 200_000, Machine = Interlocking } = options;
+  const { moves = 16, trains = 3, maxStates = 200_000, Machine = Interlocking } = options;
   const search = new Search(given, claim, trains);
   if (claim.kind !== "never_more_than") search.policy = withoutSlackBudgets(given, search, moves);
   const { policy } = search;
   const start: Node = { core: new Machine(policy), watch: new Watch(claim), parent: null, step: null, depth: 0 };
   const seen = new Set([search.key(start)]);
   const queue = [start];
-  const untried = search.capabilities.filter((name) => search.arguments(policy.capabilities.get(name)!) === null);
+  const untried = search.capabilities.filter((name) => acceptedArguments(policy.capabilities.get(name)!) === null);
   const proof = { claim, trains, untried, steps: [] as Step[] };
   let depth = 0;
   for (let next = 0; next < queue.length; next += 1) {
@@ -93,6 +93,28 @@ function withoutSlackBudgets(policy: Policy, search: Search, moves: number): Pol
   return new Policy({ ...policy.document(), budgets });
 }
 
+/** Arguments the policy accepts, leaving the cost out, or null if none were found. */
+export function acceptedArguments(cap: Capability): Record<string, unknown> | null {
+  const args: Record<string, unknown> = {};
+  for (const [name, spec] of Object.entries(cap.args)) {
+    if (name === cap.cost || spec.optional === true) continue;
+    const tries = [
+      ...("equals" in spec ? [spec.equals] : []),
+      ...((spec.one_of as unknown[]) ?? []),
+      ...((spec.host as string[]) ?? []).map((host) => `https://${host}/`),
+      ...("min" in spec ? [spec.min] : []),
+      ...("max" in spec ? [spec.max] : []),
+      0,
+      "x",
+      "",
+    ];
+    const good = tries.filter((value) => constraintHolds(spec, { [name]: value }, name));
+    if (!good.length) return null;
+    args[name] = good[0];
+  }
+  return args;
+}
+
 class Search {
   policy: Policy;
   readonly capabilities: string[];
@@ -108,9 +130,15 @@ class Search {
     this.capabilities = [...new Set<string>(claim.on)].sort();
     // Which agent it is only matters to a sequence. Otherwise one agent of each kind will do.
     const all = [...policy.capabilities.keys()];
-    const named = policy.agents ?? new Map([["agent-1", all], ["agent-2", all]]);
+    const named =
+      policy.agents ??
+      new Map([
+        ["agent-1", all],
+        ["agent-2", all],
+      ]);
     const toldApart =
-      claim.kind === "never_after" || this.capabilities.some((name) => this.capabilities.some((other) => policy.lockedAfter(name).has(other)));
+      claim.kind === "never_after" ||
+      this.capabilities.some((name) => this.capabilities.some((other) => policy.lockedAfter(name).has(other)));
     const kinds = new Map<string, [string, string[]]>();
     for (const agent of [...named.keys()].sort()) {
       const may = this.capabilities.filter((name) => named.get(agent)!.includes(name));
@@ -180,32 +208,11 @@ class Search {
   private moments({ core }: Node): number[] {
     const moments = new Set<number>();
     for (const budget of this.policy.budgets)
-      if (budget.window_s !== undefined) for (const [at] of core.spendingOn(budget.name)) moments.add(at + budget.window_s * 1000);
+      if (budget.window_s !== undefined)
+        for (const [at] of core.spendingOn(budget.name)) moments.add(at + budget.window_s * 1000);
     for (const ticket of core.tickets.values())
       for (const at of ticket.approvals.values()) moments.add(at + this.policy.approvalTtl * 1000);
     return [...moments].filter((at) => at > core.now).sort((a, b) => a - b);
-  }
-
-  /** Arguments the policy accepts, leaving the cost out, or null if none were found. */
-  arguments(cap: Capability): Record<string, unknown> | null {
-    const args: Record<string, unknown> = {};
-    for (const [name, spec] of Object.entries(cap.args)) {
-      if (name === cap.cost || spec.optional === true) continue;
-      const tries = [
-        ...("equals" in spec ? [spec.equals] : []),
-        ...((spec.one_of as unknown[]) ?? []),
-        ...((spec.host as string[]) ?? []).map((host) => `https://${host}/`),
-        ...("min" in spec ? [spec.min] : []),
-        ...("max" in spec ? [spec.max] : []),
-        0,
-        "x",
-        "",
-      ];
-      const good = tries.filter((value) => constraintHolds(spec, { [name]: value }, name));
-      if (!good.length) return null;
-      args[name] = good[0];
-    }
-    return args;
   }
 
   /** What a call costs when the claim isn't about spending: the least the policy allows. */
@@ -229,7 +236,7 @@ class Search {
   }
 
   private calls(node: Node, cap: Capability): Args[] {
-    const args = this.arguments(cap);
+    const args = acceptedArguments(cap);
     if (args === null) return [];
     if (typeof cap.cost === "number") return [args];
     const { cost, name } = cap;
@@ -237,7 +244,9 @@ class Search {
     let needed: number | null = null;
     if (this.claim.kind === "never_more_than" && this.claim.unit === "cost") {
       const total = (rows: readonly (readonly [number, number])[]) => rows.reduce((sum, [, amount]) => sum + amount, 0);
-      const rooms = this.policy.budgetsOn(name).flatMap((b) => (b.cost === undefined ? [] : [b.cost - total(node.core.spendingOn(b.name))]));
+      const rooms = this.policy
+        .budgetsOn(name)
+        .flatMap((b) => (b.cost === undefined ? [] : [b.cost - total(node.core.spendingOn(b.name))]));
       room = rooms.length ? Math.min(...rooms) : null;
       needed = this.claim.limit + 1 - total(node.watch.recent(node.core.now));
     }
@@ -252,17 +261,27 @@ class Search {
     const sorted = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).sort();
     return JSON.stringify([
       core.latched,
-      sorted([...core.running.values()].map((run) => [run.agent, run.capability, run.revoked !== null, watch.running.has(run.call)])),
+      sorted(
+        [...core.running.values()].map((run) => [run.agent, run.capability, run.revoked !== null, watch.running.has(run.call)]),
+      ),
       sorted(
         [...core.tickets.values()].map((ticket) => [
           ticket.key,
-          sorted([...ticket.approvals].map(([who, at]) => [who, now - at]).filter(([, age]) => (age as number) < this.policy.approvalTtl * 1000)),
+          sorted(
+            [...ticket.approvals]
+              .map(([who, at]) => [who, now - at])
+              .filter(([, age]) => (age as number) < this.policy.approvalTtl * 1000),
+          ),
         ]),
       ),
       this.policy.budgets.map((budget) =>
         core.spendingOn(budget.name).map(([at, cost]) => [budget.window_s === undefined ? 0 : now - at, cost]),
       ),
-      sorted([...core.ran].map(([agent, ran]) => [agent, [...ran].filter((name) => relevant.has(name)).sort()]).filter(([, ran]) => ran!.length)),
+      sorted(
+        [...core.ran]
+          .map(([agent, ran]) => [agent, [...ran].filter((name) => relevant.has(name)).sort()])
+          .filter(([, ran]) => ran!.length),
+      ),
       watch.recent(now).map(([at, amount]) => [windowed ? now - at : 0, amount]),
       [...watch.ranFirst].sort(),
       sorted([...watch.approved].map(([ticket, people]) => [ticket, [...people].sort()])),
@@ -289,4 +308,63 @@ export function stepText(step: Step): string {
     default:
       return `an operator presses ${step[0]}`;
   }
+}
+
+/** The policy with one rule added that keeps the claim, or null if no single rule can. */
+export function repair(policy: Policy, claim: Claim): { policy: Policy; rule: string } | null {
+  const document = policy.document();
+  const { conflicts, sequences, budgets } = policy;
+  switch (claim.kind) {
+    case "never_together":
+      return {
+        policy: new Policy({ ...document, conflicts: [...conflicts, claim.on] }),
+        rule:
+          claim.on[0] === claim.on[1] ? `Let ${claim.on[0]} run once at a time` : `Lock ${claim.on[0]} against ${claim.on[1]}`,
+      };
+    case "never_after":
+      // The gate can't see what one agent tells another.
+      return claim.anyone
+        ? null
+        : {
+            policy: new Policy({ ...document, sequences: [...sequences, claim.on] }),
+            rule: `Lock ${claim.on[1]} for any agent that has run ${claim.on[0]}`,
+          };
+    case "never_without": {
+      const [name] = claim.on;
+      // An agent's own approval never counts, so it can't be one of the people who are needed.
+      const conflicted = policy.approvers.some((person) => policy.agents?.get(person)?.includes(name));
+      if (claim.people > policy.approvers.length - (conflicted ? 1 : 0)) return null;
+      const capabilities = {
+        ...document.capabilities,
+        [name]: { ...(document.capabilities[name] as object), approvals: claim.people },
+      };
+      return { policy: new Policy({ ...document, capabilities }), rule: `Ask ${claim.people} people before ${name}` };
+    }
+    case "never_more_than": {
+      const budget: Budget = {
+        name: `claim ${budgets.length + 1}`,
+        on: [...claim.on],
+        [claim.unit]: claim.limit,
+        ...(claim.within_s === undefined ? {} : { window_s: claim.within_s }),
+      };
+      return {
+        policy: new Policy({ ...document, budgets: [...budgets, budget] }),
+        rule: `Put ${claim.on.join(" and ")} on one budget of ${claim.limit}`,
+      };
+    }
+  }
+}
+
+/** The break a claim's protection prevents: the shortest way through a policy with no rules but
+ *  its approvals taken out. Played against the real policy, it shows where the gate says no. */
+export function attemptOn(policy: Policy, claim: Claim): Step[] {
+  const document = policy.document();
+  const capabilities = Object.fromEntries(
+    Object.entries(document.capabilities).map(([name, spec]) => [
+      name,
+      claim.kind === "never_without" ? { ...(spec as object), approvals: 0 } : spec,
+    ]),
+  );
+  const open = new Policy({ ...document, capabilities, conflicts: [], sequences: [], budgets: [] });
+  return prove(open, claim).steps;
 }

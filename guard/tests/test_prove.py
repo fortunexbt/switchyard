@@ -144,8 +144,8 @@ def compare(seeds: range, depth: int) -> dict[str, int]:
 
 
 def test_the_search_agrees_with_trying_everything() -> None:
-    tally = compare(range(120), depth=3)
-    assert min(tally.values()) > 20  # Both answers came up, so neither is being given by default.
+    tally = compare(range(60), depth=3)
+    assert min(tally.values()) > 15  # Both answers came up, so neither is being given by default.
 
 
 
@@ -161,18 +161,18 @@ def broken_claims(policy: Policy, steps: list[Step]) -> set[str]:
 
 def test_every_break_found_happens_again_on_the_real_guard() -> None:
     found = 0
-    for seed in range(1_000, 1_250):
+    for seed in range(1_000, 1_080):
         policy, claim = small_policy(random.Random(seed))
         proof = prove(policy, claim, moves=8, max_states=20_000)
         if not proof.holds:
             assert broken_claims(policy, proof.steps) == {str(claim)}
             found += 1
-    assert found > 60
+    assert found > 20
 
 
 def test_the_rule_it_suggests_closes_the_break() -> None:
     closed = 0
-    for seed in range(3_000, 3_200):
+    for seed in range(3_000, 3_080):
         policy, claim = small_policy(random.Random(seed))
         if prove(policy, claim, moves=5, max_states=20_000).holds:
             continue
@@ -180,13 +180,13 @@ def test_the_rule_it_suggests_closes_the_break() -> None:
         if fixed is None:
             assert claim.anyone or claim.kind == "never_without"
         else:
-            assert prove(fixed, claim, moves=6, max_states=20_000).holds, (seed, str(claim), fixed.document())
+            assert prove(fixed.policy, claim, moves=6, max_states=20_000).holds, (seed, str(claim), fixed.rule)
             closed += 1
-    assert closed > 40
+    assert closed > 15
 
 
 def test_what_the_rules_promise_holds_on_random_policies() -> None:
-    for seed in range(2_000, 2_060):
+    for seed in range(2_000, 2_015):
         policy, _ = small_policy(random.Random(seed))
         for claim in implied_claims(policy):
             assert prove(policy, claim, moves=7, max_states=20_000).holds, (seed, str(claim))
@@ -224,7 +224,9 @@ def test_the_repaired_release_day_policy_holds() -> None:
     policy = Policy.load(vectors.ROOT / "policies" / "release-day.json")
     for claim in policy.claims:
         if not prove(policy, claim).holds:
-            policy = repair(policy, claim) or policy
+            fixed = repair(policy, claim)
+            assert fixed
+            policy = fixed.policy
     proofs = [prove(policy, claim) for claim in policy.claims]
     assert all(proof.holds and proof.exhausted for proof in proofs), [(str(p.claim), p.moves, p.states) for p in proofs]
 

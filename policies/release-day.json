@@ -6,7 +6,7 @@
       "args": { "branch": { "under": "agents" }, "force": { "equals": false, "optional": true } }
     },
     "deploy.production": { "risk": "write" },
-    "db.migrate": { "risk": "destructive", "approvals": 2 },
+    "db.migrate": { "risk": "destructive", "approvals": 2, "args": { "file": { "under": "migrations" } } },
     "customer.refund": { "risk": "write", "cost": { "arg": "amount" }, "args": { "amount": { "min": 1, "max": 200 } } },
     "customer.credit": { "risk": "write", "cost": { "arg": "amount" }, "args": { "amount": { "min": 1, "max": 200 } } },
     "customer.read": { "risk": "read" },

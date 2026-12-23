@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("policy")
     sub = command("prove", "Search for the shortest way each of a policy's claims could be broken.", _prove)
     sub.add_argument("policy")
-    sub.add_argument("--moves", type=int, default=12, help="how many moves deep to look (default 12)")
+    sub.add_argument("--moves", type=int, default=16, help="how many moves deep to look (default 16)")
     sub.add_argument("--calls", type=int, default=3, help="how many calls may run at once (default 3)")
     sub = command("verify", "Check a ledger's hash chain and, given a policy, that the policy held.", _verify)
     sub.add_argument("ledger", help="a ledger file, or a box directory")
@@ -119,14 +119,8 @@ def _prove(args: argparse.Namespace) -> int:
             for number, step in enumerate(proof.steps, 1):
                 print(f"        {number}. {step_text(step)}")
             fixed = repair(policy, claim)
-            if fixed is None:
-                print("        no single rule closes this")
-            else:
-                before, after = policy.document(), fixed.document()
-                changed = {key: after[key] for key in after if after[key] != before.get(key)}
-                rule = [item for value in changed.values() if isinstance(value, list) for item in value
-                        if item not in before.get(next(iter(changed)), [])] or f"approvals: {claim.limit}"
-                print(f"        closed by adding to {next(iter(changed))}: {json.dumps(rule[0] if isinstance(rule, list) else rule)}")
+            print("        no single rule closes this" if fixed is None
+                  else f"        closed by adding to {fixed.field}: {json.dumps(fixed.rule)}")
         for name in proof.untried:
             print(f"        not tried: found no arguments the policy accepts for {name}")
     return 1 if broken else 0

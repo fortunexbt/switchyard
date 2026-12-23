@@ -1,18 +1,17 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { readFileSync } from "node:fs";
+import { defineConfig } from "vite";
+import { firstScreen } from "./src/page/first.ts";
+
+const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 
 export default defineConfig({
-  plugins: [react()],
-  server: {
-    host: '127.0.0.1',
-    port: 5173,
-    strictPort: true,
-    // The browser engine bundles the backend's fixture so both read one file.
-    fs: { allow: ['.', '../backend/app/demo_data'] },
-    proxy: {
-      '/api': 'http://127.0.0.1:8000',
-      '/health': 'http://127.0.0.1:8000',
-      '/openapi.json': 'http://127.0.0.1:8000',
+  server: { host: "127.0.0.1", fs: { allow: [".", "../policies"] } },
+  build: { target: "es2022", modulePreload: { polyfill: false } },
+  worker: { format: "es" },
+  plugins: [
+    {
+      name: "first-screen",
+      transformIndexHtml: (html) => html.replace("<!--claims-->", firstScreen(read("../policies/release-day.json")).claims),
     },
-  },
-})
+  ],
+});

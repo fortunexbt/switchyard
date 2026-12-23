@@ -83,7 +83,14 @@ test("the search notices a gate that unlocks a stopped call's route too early", 
       return super.blockers(capability).filter((call) => this.running.get(call)!.revoked === null);
     }
   }
-  const policy = new Policy({ capabilities: { a: "write", b: "write" }, conflicts: [["a", "b"]], claims: [{ never_together: ["a", "b"] }] });
+  const policy = new Policy({
+    capabilities: { a: "write", b: "write" },
+    conflicts: [["a", "b"]],
+    claims: [{ never_together: ["a", "b"] }],
+  });
   assert.equal(prove(policy, policy.claims[0]!).exhausted, true);
-  assert.deepEqual(prove(policy, policy.claims[0]!, { Machine: Early }).steps.map((step) => step[0]), ["request", "revoke", "request"]);
+  assert.deepEqual(
+    prove(policy, policy.claims[0]!, { Machine: Early }).steps.map((step) => step[0]),
+    ["request", "revoke", "request"],
+  );
 });

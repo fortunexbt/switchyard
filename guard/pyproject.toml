@@ -33,6 +33,7 @@ line-length = 130
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 ignore = ["SIM105", "SIM115", "RUF022"]
+per-file-ignores = { "tests/*" = ["E501"] }  # Tables of cases read best one to a line.
 
 [tool.mypy]
 strict = true
