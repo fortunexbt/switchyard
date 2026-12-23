@@ -75,7 +75,6 @@ python3 -m venv .venv && .venv/bin/pip install -e "guard[test]" ruff mypy
 cd frontend && npm ci && npm run dev      # the page
 scripts/check.sh                          # everything CI runs
 .venv/bin/python guard/tests/vectors.py   # after a change to the engine
-node frontend/tests/evaluate.ts           # what the search finds and misses
 ```
 
 Pushing `main` deploys to https://switchyard-phi.vercel.app/ through `vercel.json`. Its content policy allows only the site's own scripts and styles, so no inline `style` or `script`.

@@ -169,8 +169,8 @@ export class Room {
     };
     const coat =
       paint === "chevrons"
-        ? new MeshStandardMaterial({ map: chevrons(), roughness: 0.34, metalness: 0 })
-        : new MeshStandardMaterial({ color: paint, roughness: 0.3, metalness: 0 });
+        ? new MeshStandardMaterial({ map: chevrons(), roughness: 0.75, envMapIntensity: 0.4 })
+        : new MeshStandardMaterial({ color: paint, roughness: 0.75, envMapIntensity: 0.4 });
     const white = new MeshStandardMaterial({ color: 0xf3f4ee, roughness: 0.32 });
 
     const low = 70;
@@ -212,7 +212,7 @@ export class Room {
     if (number) {
       const plate = new Mesh(
         new CircleGeometry(12.5 * s, 32),
-        new MeshStandardMaterial({ map: numeral(number), roughness: 0.25 }),
+        new MeshStandardMaterial({ map: numeral(number), roughness: 0.9, envMapIntensity: 0.3 }),
       );
       add(plate, 122, 11.4);
       add(new Mesh(new CylinderGeometry(14 * s, 14 * s, 3 * s, 32), this.brass), 122, 9.4).rotation.x = Math.PI / 2;

@@ -116,6 +116,7 @@ The proxy speaks MCP over stdio. It hides tools the policy doesn't map, checks e
 
 - The gate sees arguments, not what a function does with them.
 - A function with no `checkpoint()` runs to its end. A stop then only withholds the result.
+- A gated call cost a median of 62 µs with the ledger in memory and 112 µs with it in a file (20,000 calls each, CPython 3.13 on Apple silicon). The Mac was busy with other work, so treat these as high. `switchyard bench` measures yours.
 - State lives in one process. Two processes with one ledger file is refused.
 - An agent that can reach a service some other way isn't guarded.
 
@@ -124,7 +125,6 @@ The proxy speaks MCP over stdio. It hides tools the policy doesn't map, checks e
 ```bash
 pip install -e "./guard[test]"
 pytest -c guard/pyproject.toml guard/tests     # needs node 24 for the TypeScript half
-node frontend/tests/evaluate.ts                # what the search finds and misses
 switchyard bench                               # what the gate costs on this machine
 ```
 

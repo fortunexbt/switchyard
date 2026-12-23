@@ -28,7 +28,14 @@ When nothing is found it says how far it looked. If it ran out of new positions,
 
 ### How far to trust it
 
-<!--evidence-->
+I tried to catch the search out in four ways. All of them are in [`test_prove.py`](guard/tests/test_prove.py) or the shared vectors.
+
+- **Against brute force.** A second search takes no shortcuts: it tries every small amount, every second and every operator action, and judges the claims with separate code. On 300 random policies, to a depth of 3 moves, the two gave the same answer every time: 159 held and 141 broke. The depth is small because brute force gets no further in reasonable time.
+- **On the real guard.** Every break found on 80 random policies is run again on the threaded `Guard`, and the ledger check finds the same broken claim.
+- **On faulty gates.** Three gates with a deliberate bug, such as unlocking a stopped call's route too early, are each caught in 2 or 3 moves.
+- **In two languages.** The Python and TypeScript searches return the same steps and count the same positions.
+
+Its limits are real. A policy with many approvals and locks can reach the position limit before it runs out, and then the pass covers fewer moves than you asked for: on some random policies of 5 to 8 capabilities, 20,000 positions covered only 8 moves. A claim about calls can't see what is inside an argument. [`guard/README.md`](guard/README.md#searching-a-policy) lists the rest.
 
 ### What is close to it
 

@@ -27,14 +27,14 @@ export function register(box: SignalBox) {
     get("check").textContent = first
       ? first.code.startsWith("chain")
         ? `${from}: entry ${first.seq} ${first.detail}.`
-        : `${from}: the chain is intact, but entry ${first.seq} breaks a claim. ${first.detail[0]!.toUpperCase()}${first.detail.slice(1)}.`
+        : `${from}: the chain is intact, but entry ${first.seq} breaks a claim: ${first.detail}.`
       : `${from}: ${count(rows.length, "entry", "entries")}, chain intact${withPolicy ? ", and every decision follows the policy" : ""}.`;
   };
 
   // Checking hashes every entry again, so it waits until the book is in view.
   new IntersectionObserver(([entry]) => {
     visible = entry!.isIntersecting;
-    draw();
+    draw(true);
   }).observe(get("register"));
 
   const draw = (force = false) => {
@@ -61,6 +61,7 @@ export function register(box: SignalBox) {
   get("tamper").addEventListener("click", () => {
     const { ledger } = box;
     const target = ledger.findLast((entry) => entry.event === "hold" || entry.event === "refuse") ?? ledger.at(-1)!;
+    owner = box.box;
     changed = target.seq;
     draw(true);
   });
