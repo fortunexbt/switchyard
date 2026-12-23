@@ -46,7 +46,8 @@ async function visit(engine: BrowserType, size: keyof typeof SIZES): Promise<voi
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-  const shot = (what: string) => page.screenshot({ path: `${out}/${name}-${what}.png` });
+  // To hide the caret, Playwright adds a stylesheet that the page's own policy refuses in WebKit.
+  const shot = (what: string) => page.screenshot({ path: `${out}/${name}-${what}.png`, caret: "initial" });
   const verdict = (text: RegExp) => page.locator("#verdict", { hasText: text }).waitFor({ timeout: 60_000 });
 
   await page.goto(address);
