@@ -12,8 +12,9 @@ import vectors
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from switchyard_guard import canonical_json
+from switchyard_guard import Policy, canonical_json, prove
 
+BUSY = Policy.from_document(vectors.BUSY)
 REPLAY = vectors.ROOT / "frontend" / "tests" / "replay.ts"
 
 
@@ -36,9 +37,11 @@ def test_random_days_come_out_the_same_in_typescript(seeds: list[int]) -> None:
     want = [vectors.replay(job["policy"], job["steps"]) for job in jobs]
     got = typescript({"traces": jobs})
     assert isinstance(got, dict)
+    # Some claims in this policy are false on purpose. A random day may only break those, and no rule.
+    breakable = {("claim.broken", str(claim)) for claim in BUSY.claims if not prove(BUSY, claim).holds}
     for seed, ours, theirs in zip(seeds, want, got["traces"], strict=True):
         assert theirs == json.loads(json.dumps(ours)), seed
-        assert ours["findings"] == [], seed
+        assert {(finding["code"], finding["detail"]) for finding in ours["findings"]} <= breakable, seed
 
 
 json_values = st.recursive(
