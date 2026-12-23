@@ -150,6 +150,8 @@ header {
   padding: 12px var(--edge) 10px;
 }
 .sign {
+  display: inline-flex;
+  align-items: center;
   min-height: 44px;
   font: 25px / 1 var(--display);
   background: var(--sign);
