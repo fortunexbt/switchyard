@@ -3,6 +3,7 @@
 // back from the engine.
 
 import { Box, type Entry, type Refusal } from "../engine/box.ts";
+import { fingerprint } from "../engine/canonical.ts";
 import { type Claim, claimText } from "../engine/claims.ts";
 import type { Call, Policy } from "../engine/policy.ts";
 import { acceptedArguments, attemptOn, type Proof, type Step } from "../engine/prove.ts";
@@ -194,8 +195,14 @@ export class SignalBox {
     switch (step[0]) {
       case "request": {
         const call = step[2] as Call;
+        // Only the very same call is the one that was waiting. A changed argument makes it a new one.
+        const args = fingerprint(call.args);
         const waiting = this.trains.find(
-          (train) => train.state === "held" && train.request.agent === call.agent && train.request.capability === call.capability,
+          ({ state, request }) =>
+            state === "held" &&
+            request.agent === call.agent &&
+            request.capability === call.capability &&
+            fingerprint(request.args) === args,
         );
         return this.offer(waiting ?? this.arrive(call, null));
       }
@@ -567,9 +574,10 @@ export class SignalBox {
     return this.box.ledger;
   }
 
-  ticketOf(train: Train): string | null {
-    for (const ticket of this.core.tickets.values())
-      if (ticket.agent === train.request.agent && ticket.capability === train.request.capability) return ticket.ticket;
+  ticketOf({ request }: Train): string | null {
+    const args = fingerprint(request.args);
+    for (const { ticket, agent, capability, args: asked } of this.core.tickets.values())
+      if (agent === request.agent && capability === request.capability && asked === args) return ticket;
     return null;
   }
 
