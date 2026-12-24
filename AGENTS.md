@@ -78,4 +78,4 @@ cd frontend && npm run test:browser       # drives the built page in chromium an
 .venv/bin/python guard/tests/vectors.py   # after a change to the engine
 ```
 
-Pushing `main` deploys to https://switchyard-phi.vercel.app/ through `vercel.json`. Its content policy allows only the site's own scripts and styles, so no inline `style` or `script`.
+Merging doesn't deploy. From a clean checkout of `main`, run `vercel link --project switchyard` and `vercel deploy --prod`. Vercel builds it from `vercel.json` and serves it at https://switchyard-phi.vercel.app/. To check it live, run `PAGE=https://switchyard-phi.vercel.app/ npm run test:browser` in `frontend/`. The content policy allows only the site's own scripts and styles, so no inline `style` or `script`.

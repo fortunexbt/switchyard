@@ -86,6 +86,6 @@ cd frontend && npm ci && npm run dev
 scripts/check.sh      # everything CI runs
 ```
 
-You need Python 3.11 and Node 24. [ARCH.md](ARCH.md) says how the parts fit and [SECURITY.md](SECURITY.md) says what it doesn't defend. Pushing `main` deploys the page.
+You need Python 3.11 and Node 24. [ARCH.md](ARCH.md) says how the parts fit and [SECURITY.md](SECURITY.md) says what it doesn't defend. The page is deployed from `main` with `vercel deploy --prod`. Merging alone doesn't deploy it.
 
 MIT licensed. The fonts are Hammersmith One, Cabin and Courier Prime, under the SIL Open Font License.
