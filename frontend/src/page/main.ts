@@ -1,7 +1,7 @@
 import release from "../../../policies/release-day.json";
 import { ATTACKS, applies } from "../box/attacks.ts";
 import { Diagram } from "../box/diagram.ts";
-import type { Layout, Room } from "../box/room.ts";
+import { type Layout, Room } from "../box/room.ts";
 import { LOCKED, SignalBox } from "../box/signalbox.ts";
 import { Bells } from "../box/sound.ts";
 import { claimText } from "../engine/claims.ts";
@@ -401,13 +401,26 @@ window.addEventListener("hashchange", () => {
   if (policy) usePolicy(policy);
 });
 
-// The diagram is live before the lever frame, which is most of the code, has been fetched.
-Promise.all([import("../box/room.ts"), document.fonts.ready])
-  .then(([{ Room }]) => {
-    room = new Room($("frame") as HTMLCanvasElement, box);
-    measure();
-  })
-  // Without WebGL the plates still work as buttons, and the diagram shows everything.
-  .catch(() => document.documentElement.classList.add("no-webgl"));
+const iron = $("frame") as HTMLCanvasElement;
+
+/** Stand the lever frame up. Without WebGL the plates still work as buttons, and the diagram shows everything. */
+function raise(): void {
+  try {
+    room = new Room(iron, box);
+  } catch {
+    room = null;
+  }
+  document.documentElement.classList.toggle("no-webgl", !room);
+  measure();
+}
+iron.addEventListener("webglcontextlost", (event) => {
+  // Without this the browser never gives the context back.
+  event.preventDefault();
+  room = null;
+  document.documentElement.classList.add("no-webgl");
+});
+iron.addEventListener("webglcontextrestored", raise);
+// The numbers on the levers are painted in the page's own type.
+document.fonts.ready.then(raise);
 
 Object.assign(window, { switchyard: { box, work } });
