@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
 import { type BrowserType, chromium, type Page, webkit } from "playwright";
+import type { SignalBox } from "../src/box/signalbox.ts";
 
 const DIST = new URL("../dist/", import.meta.url).pathname;
 const { headers } = JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url), "utf8"));
@@ -108,6 +109,74 @@ async function visit(engine: BrowserType, size: keyof typeof SIZES): Promise<voi
   console.log(`${name}: broke, refused, repaired, attacked and tampered with. Clean console.`);
 }
 
+/** The levers when the browser has no WebGL, when it takes WebGL away, and on the narrowest phone. */
+async function manage(engine: BrowserType): Promise<void> {
+  const browser = await engine.launch();
+  const open = async (width: number, before = () => {}) => {
+    const page = await (await browser.newContext({ viewport: { width, height: 700 }, reducedMotion: "reduce" })).newPage();
+    await page.addInitScript(before);
+    await page.goto(address);
+    await page.locator("#verdict", { hasText: /^Broken in 5 moves$/ }).waitFor();
+    return page;
+  };
+  /** Work a lever from the keyboard. */
+  const push = async (page: Page) => {
+    await page.locator('[data-lever="repo.push"]').focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#verdict", { hasText: /^repo\.push is running$/ }).waitFor();
+    assert.equal(await page.getAttribute('[data-lever="repo.push"]', "aria-pressed"), "true");
+  };
+  /** How much of the frame has been drawn on. */
+  const drawn = (page: Page) =>
+    page.evaluate(() => {
+      const { box } = (window as unknown as { switchyard: { box: SignalBox } }).switchyard;
+      const canvas = document.getElementById("frame") as HTMLCanvasElement;
+      const copy = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      return new Promise<number>((done) => {
+        // The picture is only there to copy in the frame that draws it, so move a lever first.
+        box.stopLever.held = true;
+        box.stopLever.at = Math.random() / 10;
+        box.onChange();
+        requestAnimationFrame(() => {
+          copy.canvas.width = 100;
+          copy.canvas.height = 100;
+          copy.drawImage(canvas, 0, 0, 100, 100);
+          box.stopLever.held = false;
+          done(copy.getImageData(0, 0, 100, 100).data.filter((value, i) => i % 4 === 3 && value === 255).length / 1e4);
+        });
+      });
+    });
+
+  const without = await open(1440, () => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      return kind.startsWith("webgl") ? null : Reflect.apply(real, this, [kind, ...rest]);
+    } as typeof real;
+  });
+  await without.locator("html.no-webgl").waitFor();
+  await push(without);
+
+  const page = await open(320);
+  await page.locator("html:not(.no-webgl)").waitFor();
+  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, "no sideways scroll at 320");
+  const before = await drawn(page);
+  assert.ok(before > 0.1, `the levers are drawn: ${before}`);
+  await page.evaluate(() => {
+    const gl = (document.getElementById("frame") as HTMLCanvasElement).getContext("webgl2")!;
+    const taken = gl.getExtension("WEBGL_lose_context")!;
+    Object.assign(window, { giveBack: () => taken.restoreContext() });
+    taken.loseContext();
+  });
+  await page.locator("html.no-webgl").waitFor();
+  await push(page);
+  await page.evaluate(() => (window as unknown as { giveBack: () => void }).giveBack());
+  await page.locator("html:not(.no-webgl)").waitFor();
+  const after = await drawn(page);
+  assert.ok(Math.abs(after - before) < 0.05, `the levers come back: ${before} then ${after}`);
+  await browser.close();
+  console.log(`${engine.name()}: the levers work without WebGL, and come back when it does.`);
+}
+
 /** Lines on the message form that something hides. */
 const cutOff = (page: Page) =>
   page.evaluate(() => {
@@ -119,7 +188,10 @@ const cutOff = (page: Page) =>
   });
 
 try {
-  for (const engine of [chromium, webkit]) for (const size of ["desktop", "phone"] as const) await visit(engine, size);
+  for (const engine of [chromium, webkit]) {
+    for (const size of ["desktop", "phone"] as const) await visit(engine, size);
+    await manage(engine);
+  }
 } finally {
   server.close();
 }
