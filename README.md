@@ -4,7 +4,7 @@ Put a signal box between your agents and anything that matters, and prove it hol
 
 You write down what your agents may do. Switchyard decides every call against that, the way an interlocking decides a train: two routes that conflict can't both be clear, and a stopped call keeps its line until it has really gone. Then you write down what must never happen, and it searches for the shortest way your own rules still allow it.
 
-**The guard has zero dependencies.** `switchyard-guard` is Python's standard library and nothing else. setuptools packages it, and pytest, Hypothesis, Ruff and mypy only check it. The demo page is separate and draws the signal box with three.js.
+**The guard has zero dependencies.** `switchyard-guard` is Python's standard library and nothing else. setuptools packages it, and pytest, Hypothesis, Ruff and mypy only check it. The demo page ships no third-party code.
 
 **[Open the signal box](https://switchyard-phi.vercel.app/)**
 
@@ -92,4 +92,4 @@ You need Python 3.11 and Node 24. [ARCH.md](ARCH.md) says how the parts fit and 
 
 If Switchyard is useful to you, you can [support this project](https://fortunexbt.com/support).
 
-MIT licensed. The fonts are Hammersmith One, Cabin and Courier Prime, under the SIL Open Font License.
+MIT licensed. The fonts are Hammersmith One, Cabin and Courier Prime, kept in this repo under the [SIL Open Font License](frontend/public/font-licences.txt).
